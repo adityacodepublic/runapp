@@ -1,0 +1,174 @@
+# app-launcher
+
+Launch applications with background services, automatic cleanup when the browser closes, and optional system tray icon (Windows).
+
+## Install
+
+```bash
+npm install app-launcher
+```
+
+## Quick Start
+
+```javascript
+import { launchApp } from "app-launcher";
+
+await launchApp({
+  name: "MyApp",
+  preferBrowser: "chrome",   // auto-detected; falls back silently if not found
+  args: ["--app=http://localhost:3000"],
+  
+  commands: [
+    {
+      name: "API Server",
+      cmd: "node",
+      args: ["server.js"],
+      cwd: "./server",
+      portCheck: { url: "http://localhost:3000" }
+    }
+  ]
+});
+```
+
+## How It Works
+
+1. **Start commands** sequentially - waits for each port to be ready
+2. **Spawn browser** - launches your application in browser/app mode
+3. **Monitor process tree** - tracks browser and all child processes
+4. **Auto-cleanup** - stops all services when browser closes
+5. **System tray** (Windows only) - visual indicator with click-to-stop
+
+## Options
+
+| Option | Type | Required | Description |
+|--------|------|----------|-------------|
+| `name` | string | ✓ | Application name (shown in tray on Windows) |
+| `executable` | string | | Path to browser executable (auto-detected if omitted) |
+| `preferBrowser` | string | | Preferred browser name — substring match e.g. `"helium"`, `"chrome"`, `"edge"` |
+| `args` | array | | Arguments to pass to browser |
+| `profileDir` | string | | Custom browser profile directory |
+| `icon` | string | | Path to `.ico` file for tray (Windows only) |
+| `commands` | array | ✓ | Background services to start |
+| `logsDir` | string | | Log directory (omit to disable logging) |
+| `debug` | boolean | | Log process tree (default: `false`) |
+
+### Command Options
+
+```javascript
+{
+  name: "Server",           // For logging
+  cmd: "node",              // Executable
+  args: ["server.js"],      // Arguments
+  cwd: "./server",          // Working directory
+  env: { PORT: 3000 },      // Extra env vars
+  portCheck: {              // Wait for port
+    url: "http://localhost:3000",
+    timeout: 60000
+  }
+}
+```
+
+## Features
+
+- ✓ **Cross-platform** - Windows, Linux, macOS
+- ✓ **Browser auto-detection** - Finds Chrome, Edge, Brave, Vivaldi, Opera, Helium automatically
+- ✓ **Single instance** - Uses mutex to prevent duplicates
+- ✓ **Sequential startup** - Commands start one after another
+- ✓ **Port checking** - Waits for services to be ready
+- ✓ **Process tree monitoring** - Detects when browser actually exits
+- ✓ **System tray** - Visual indicator with click-to-stop (Windows only)
+- ✓ **Graceful shutdown** - SIGINT/SIGTERM handling
+- ✓ **Process cleanup** - Kills entire process tree
+
+## Auto-Detection
+
+When `executable` is omitted, the launcher automatically scans for installed Chromium-based browsers using platform-native mechanisms:
+
+- **Windows / WSL**: filesystem scan of `%LOCALAPPDATA%` and `Program Files`, Windows Registry (`SOFTWARE\Clients\StartMenuInternet`), then `where.exe` fallback
+- **macOS**: known `.app` paths in `/Applications` and `~/Applications`, then Spotlight (`mdfind`) fallback
+- **Linux**: `.desktop` file scan in `/usr/share/applications` and `~/.local/share/applications`, then `which` fallback
+
+Browsers are sorted by priority: Helium → Chrome → Edge → Brave → Vivaldi → Opera → Chromium.
+
+`preferBrowser` performs a case-insensitive substring match on browser names. If the preferred browser is not found, the highest-priority available browser is used silently.
+
+```javascript
+// Use Helium if installed, otherwise fall back to Chrome/Edge/Brave/etc.
+await launchApp({
+  name: "Kanban",
+  preferBrowser: "helium",
+  args: ["--app=http://localhost:8765"],
+  commands: [ /* ... */ ]
+});
+```
+
+`detectBrowsers()` is also exported for use by tooling (e.g. a CLI setup wizard):
+
+```javascript
+import { detectBrowsers } from "app-launcher/lib/browser-detector.js";
+
+const browsers = await detectBrowsers();
+// → [
+//     { name: "Helium", path: "C:\\Users\\...\\Helium\\Application\\chrome.exe" },
+//     { name: "Chrome", path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" },
+//     { name: "Edge",   path: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" },
+//   ]
+```
+
+## Examples
+
+### Auto-Detected Browser
+
+```javascript
+await launchApp({
+  name: "Kanban",
+  preferBrowser: "helium",   // tries Helium first, falls back silently
+  args: ["--app=http://localhost:8765"],
+
+  commands: [
+    {
+      name: "API",
+      cmd: "node",
+      args: ["dist/index.js"],
+      cwd: "apps/api",
+      portCheck: { url: "http://localhost:1337" }
+    },
+    {
+      name: "Web",
+      cmd: "pnpm",
+      args: ["--filter", "@app/web", "preview"],
+      portCheck: { url: "http://localhost:8765" }
+    }
+  ]
+});
+```
+
+### Direct Executable (pinned path)
+
+```javascript
+await launchApp({
+  name: "Kanban",
+  executable: "C:\\Users\\...\\chrome.exe",
+  args: ["--app=http://localhost:8765"],
+  
+  commands: [
+    {
+      name: "API",
+      cmd: "node",
+      args: ["dist/index.js"],
+      cwd: "apps/api",
+      portCheck: { url: "http://localhost:1337" }
+    },
+    {
+      name: "Web",
+      cmd: "pnpm",
+      args: ["--filter", "@app/web", "preview"],
+      portCheck: { url: "http://localhost:8765" }
+    }
+  ]
+});
+```
+
+## License
+
+MIT

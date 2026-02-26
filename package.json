@@ -1,0 +1,12 @@
+{
+  "name": "app-launcher",
+  "version": "1.0.0",
+  "description": "Launch applications with window monitoring, tray icon, and graceful shutdown",
+  "main": "index.js",
+  "type": "module",
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "keywords": ["launcher", "process-manager", "windows", "tray"],
+  "license": "MIT"
+}
