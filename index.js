@@ -286,9 +286,10 @@ export async function launchApp(options) {
       // Start process
       processManager.start({
         name: command.name,
+        command: command.command,
         cmd: command.cmd,
         args: command.args,
-        cwd: command.cwd,
+        path: command.path,
         env: command.env,
         portCheck: command.portCheck,
       });

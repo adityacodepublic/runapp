@@ -21,9 +21,8 @@ await launchApp({
   commands: [
     {
       name: "API Server",
-      cmd: "node",
-      args: ["server.js"],
-      cwd: "./server",
+      command: "node server.js",
+      path: "./server",
       portCheck: { url: "http://localhost:3000" }
     }
   ]
@@ -56,12 +55,14 @@ await launchApp({
 
 ```javascript
 {
-  name: "Server",           // For logging
-  cmd: "node",              // Executable
-  args: ["server.js"],      // Arguments
-  cwd: "./server",          // Working directory
-  env: { PORT: 3000 },      // Extra env vars
-  portCheck: {              // Wait for port
+  name: "Server",            // For logging
+  command: "node server.js", // Single-string command (splits on whitespace)
+  // -- OR use structured form: --
+  // cmd: "node",            // Executable (takes precedence over command)
+  // args: ["server.js"],    // Arguments
+  path: "./server",          // Working directory (relative or absolute)
+  env: { PORT: 3000 },       // Extra env vars
+  portCheck: {               // Wait for port
     url: "http://localhost:3000",
     timeout: 60000
   }
@@ -128,15 +129,13 @@ await launchApp({
   commands: [
     {
       name: "API",
-      cmd: "node",
-      args: ["dist/index.js"],
-      cwd: "apps/api",
+      command: "node dist/index.js",
+      path: "apps/api",
       portCheck: { url: "http://localhost:1337" }
     },
     {
       name: "Web",
-      cmd: "pnpm",
-      args: ["--filter", "@app/web", "preview"],
+      command: "pnpm --filter @app/web preview",
       portCheck: { url: "http://localhost:8765" }
     }
   ]
@@ -154,15 +153,13 @@ await launchApp({
   commands: [
     {
       name: "API",
-      cmd: "node",
-      args: ["dist/index.js"],
-      cwd: "apps/api",
+      command: "node dist/index.js",
+      path: "apps/api",
       portCheck: { url: "http://localhost:1337" }
     },
     {
       name: "Web",
-      cmd: "pnpm",
-      args: ["--filter", "@app/web", "preview"],
+      command: "pnpm --filter @app/web preview",
       portCheck: { url: "http://localhost:8765" }
     }
   ]

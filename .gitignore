@@ -11,3 +11,4 @@ coverage/
 .turbo/
 tests/
 docs/
+logs/
