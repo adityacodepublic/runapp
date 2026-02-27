@@ -145,13 +145,9 @@ export class ProcessManager {
   async freePort(port: number): Promise<void> {
     const pids = await this.getListeningPids(port);
     if (pids.length > 0) {
-      await this.killPids(pids);
-    }
-    await new Promise<void>((r) => setTimeout(r, 500));
-    const leftover = await this.getListeningPids(port);
-    if (leftover.length > 0) {
       throw new Error(
-        `Port ${port} is still in use by PID(s): ${leftover.join(", ")}`,
+        `Port ${port} is already in use by PID(s): ${pids.join(", ")}. ` +
+          `Stop the other process before starting this app.`,
       );
     }
   }

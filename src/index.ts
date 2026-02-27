@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { CDPMonitor } from "./lib/cdp-monitor.js";
 import { findBrowser } from "./lib/browser-detector.js";
+import { showNotification } from "./lib/notify.js";
 import { ProcessManager } from "./lib/process-manager.js";
 import { SingleInstanceGuard } from "./lib/single-instance.js";
 import { TrayManager } from "./lib/tray-manager.js";
@@ -259,8 +260,34 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   // Check single instance
   const anotherRunning = await singleInstance.isAnotherInstanceRunning();
   if (anotherRunning) {
-    console.log(`${name} is already running. Opening app and exiting...`);
-    await openApp({ withCDP: false });
+    console.log(`${name} is already running. Opening app window and exiting...`);
+
+    // Spawn Chromium with the same --user-data-dir so its singleton logic
+    // signals the already-running browser instance to open a new app window.
+    // The spawned process will exit immediately (code 0) after handing off
+    // to the existing instance — that's expected, not an error.
+    try {
+      const focusArgs = [...args, `--user-data-dir=${profileDir}`];
+      const proc = spawn(resolvedExecutable!, focusArgs, {
+        windowsHide: true,
+        detached: true,
+        stdio: "ignore",
+      });
+      proc.on("error", (err) => {
+        console.error(`Failed to open app window: ${err.message}`);
+      });
+      proc.unref();
+    } catch (err) {
+      console.error(`Failed to spawn browser: ${err}`);
+    }
+
+    return;
+  }
+
+  // Acquire the single-instance lock so other invocations detect us.
+  const acquired = await singleInstance.acquire();
+  if (!acquired) {
+    console.log(`${name} is already running (lock held). Exiting...`);
     return;
   }
 
@@ -289,6 +316,12 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
     if (trayManager) trayManager.hide();
     await processManager.stopAll();
+    singleInstance.release();
+
+    // Small delay so any in-flight notification process (e.g. ntfytoast.exe)
+    // has time to fully launch before this process exits and tears down its
+    // Windows job object.
+    await new Promise<void>((r) => setTimeout(r, 500));
 
     process.exit(0);
   }
@@ -300,18 +333,16 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   // Open the application (browser).
   // If the browser exits immediately (e.g. exit code 3 = singleton conflict),
   // wipe the profile directory and retry once.
-  async function openApp({ withCDP = true } = {}): Promise<ChildProcess> {
+  async function openApp(): Promise<ChildProcess> {
     const maxAttempts = 2;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const browserArgs = withCDP
-        ? buildBrowserArgs(args, profileDir, resolvedExecutable!)
-        : [...args];
+      const browserArgs = buildBrowserArgs(args, profileDir, resolvedExecutable!);
 
       const proc = spawn(resolvedExecutable!, browserArgs, {
         windowsHide: true,
         detached: process.platform !== "win32",
-        stdio: withCDP ? ["pipe", "pipe", "pipe"] : "ignore",
+        stdio: ["pipe", "pipe", "pipe"],
       });
 
       proc.on("error", (err: Error) => {
@@ -383,7 +414,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     cleanStaleLocks(profileDir);
 
     console.log(`Opening ${name}...`);
-    browserProcess = await openApp({ withCDP: true });
+    browserProcess = await openApp();
 
     console.log("Connecting to browser via CDP...");
     await cdpMonitor.connect(browserProcess, { timeout: 15000, profileDir });
@@ -417,7 +448,9 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
     console.log(`${name} is running. Press Ctrl+C to stop.`);
   } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
     console.error(`Error starting ${name}:`, error);
+    showNotification(name, errorMessage);
     if (onError) {
       onError(error instanceof Error ? error : new Error(String(error)));
     }
