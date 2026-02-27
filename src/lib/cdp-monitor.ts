@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import WebSocket from "ws";
@@ -5,27 +6,68 @@ import WebSocket from "ws";
 /**
  * Maximum number of times connect() will retry if the WebSocket drops
  * during the initial handshake (Target.setDiscoverTargets).
- *
- * This handles Chromium's single-instance delegation: the spawned process
- * opens a debug port, emits the WS URL, then exits because an existing
- * instance took over.  On retry we re-read DevToolsActivePort which the
- * surviving instance will have written with *its* debug port.
  */
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 1500;
 
+// ---------------------------------------------------------------------------
+// CDP types
+// ---------------------------------------------------------------------------
+
+interface TargetInfo {
+  targetId: string;
+  type: string;
+  title: string;
+  url: string;
+  attached: boolean;
+}
+
+interface PendingCommand {
+  resolve: (result: unknown) => void;
+  reject: (err: Error) => void;
+}
+
+interface CDPResponse {
+  id?: number;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+  error?: { message: string };
+}
+
+interface TargetCreatedParams {
+  targetInfo: TargetInfo;
+}
+
+interface TargetDestroyedParams {
+  targetId: string;
+}
+
+interface GetTargetsResult {
+  targetInfos: TargetInfo[];
+}
+
+export interface CDPConnectOptions {
+  timeout?: number;
+  profileDir?: string;
+}
+
+// ---------------------------------------------------------------------------
+// CDPMonitor
+// ---------------------------------------------------------------------------
+
 export class CDPMonitor {
-  constructor() {
-    this.ws = null;
-    this.pageTargets = new Map();
-    this.closeCallback = null;
-    this.connected = false;
-    this.pendingCommands = new Map();
-    this.nextId = 1;
-    /** When true the close handler must not reject pending commands or
-     *  fire the user-facing close callback — a retry is in progress. */
-    this._retrying = false;
-  }
+  ws: WebSocket | null = null;
+  pageTargets: Map<string, TargetInfo> = new Map();
+  private closeCallback: (() => void) | null = null;
+  private connected = false;
+  private pendingCommands: Map<number, PendingCommand> = new Map();
+  private nextId = 1;
+  /**
+   * When true the close handler must not reject pending commands or
+   * fire the user-facing close callback — a retry is in progress.
+   */
+  private _retrying = false;
 
   /**
    * Wait for the browser to emit the CDP WebSocket URL on stderr,
@@ -34,28 +76,24 @@ export class CDPMonitor {
    * If the WebSocket drops immediately (e.g. because the spawned browser
    * process delegated to an already-running instance and exited), we
    * retry up to MAX_RETRIES times by re-reading DevToolsActivePort.
-   *
-   * @param {import("node:child_process").ChildProcess} browserProcess
-   * @param {{ timeout?: number, profileDir?: string }} options
-   * @returns {Promise<void>}
    */
-  async connect(browserProcess, { timeout = 15000, profileDir } = {}) {
-    // First attempt: parse WS URL from stderr / DevToolsActivePort
+  async connect(
+    browserProcess: ChildProcess,
+    { timeout = 15000, profileDir }: CDPConnectOptions = {},
+  ): Promise<void> {
     let wsUrl = await this._parseWsUrl(browserProcess, timeout, profileDir);
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
         await this._connectWebSocket(wsUrl);
         await this._enableTargetDiscovery();
-        // Success — target discovery completed without the WS dropping.
         return;
       } catch (err) {
-        // Clean up the dead socket before retrying
         this._teardownWs();
 
+        const message = err instanceof Error ? err.message : String(err);
         const isDisconnect =
-          err.message === "Browser disconnected" ||
-          err.message === "Not connected";
+          message === "Browser disconnected" || message === "Not connected";
 
         if (!isDisconnect || attempt === MAX_RETRIES || !profileDir) {
           throw err;
@@ -66,7 +104,6 @@ export class CDPMonitor {
             "retrying via DevToolsActivePort...",
         );
 
-        // Wait for the surviving browser instance to (re)write the port file.
         await this._sleep(RETRY_DELAY_MS);
 
         const retryUrl = this._readDevToolsActivePort(profileDir);
@@ -76,7 +113,6 @@ export class CDPMonitor {
           );
         }
 
-        // Use the new URL for the next attempt
         wsUrl = retryUrl;
       }
     }
@@ -84,55 +120,49 @@ export class CDPMonitor {
 
   /**
    * Register a callback for when the browser is confirmed closed.
-   * @param {() => void} callback
    */
-  onClose(callback) {
+  onClose(callback: () => void): void {
     this.closeCallback = callback;
   }
 
   /**
    * Cleanly disconnect from the CDP WebSocket.
    */
-  async disconnect() {
+  async disconnect(): Promise<void> {
     this.closeCallback = null;
     this._teardownWs();
   }
 
   // ── Internal Methods ─────────────────────────────────────────────
 
-  /**
-   * Close the current WS and reset connection state.
-   * Safe to call multiple times.
-   */
-  _teardownWs() {
+  private _teardownWs(): void {
     if (this.ws) {
-      // Remove all listeners so we don't get stale close/error callbacks
       this.ws.removeAllListeners();
       try {
         this.ws.close();
-      } catch {}
+      } catch {
+        // ignore
+      }
       this.ws = null;
     }
     this.connected = false;
     this.pendingCommands.clear();
   }
 
-  /**
-   * Parse the `DevTools listening on ws://...` URL from the browser's stderr.
-   *
-   * Falls back to reading the DevToolsActivePort file from the profile
-   * directory if stderr doesn't contain the URL within 5 seconds.
-   */
-  _parseWsUrl(browserProcess, timeout, profileDir) {
+  private _parseWsUrl(
+    browserProcess: ChildProcess,
+    timeout: number,
+    profileDir: string | undefined,
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
       let stderr = "";
       let settled = false;
 
-      const settle = (fn) => {
+      const settle = (fn: () => void): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        clearInterval(filePoll);
+        if (filePoll) clearInterval(filePoll);
         browserProcess.stderr?.removeListener("data", onData);
         fn();
       };
@@ -148,7 +178,7 @@ export class CDPMonitor {
         );
       }, timeout);
 
-      const onData = (chunk) => {
+      const onData = (chunk: Buffer): void => {
         stderr += chunk.toString();
         const match = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
         if (match) {
@@ -158,7 +188,6 @@ export class CDPMonitor {
 
       browserProcess.stderr?.on("data", onData);
 
-      // If the process exits before we get the URL, fail immediately
       browserProcess.once("exit", (code) => {
         settle(() =>
           reject(
@@ -171,9 +200,7 @@ export class CDPMonitor {
       });
 
       // Fallback: poll the DevToolsActivePort file in the profile directory.
-      // Chromium writes this file once the debugging server is ready.
-      // Format: line 1 = port, line 2 = /devtools/browser/<guid>
-      const filePoll = profileDir
+      const filePoll: ReturnType<typeof setInterval> | null = profileDir
         ? setInterval(() => {
             try {
               const filePath = path.join(profileDir, "DevToolsActivePort");
@@ -193,11 +220,7 @@ export class CDPMonitor {
     });
   }
 
-  /**
-   * Read the DevToolsActivePort file synchronously and return a ws:// URL,
-   * or null if the file is missing / malformed.
-   */
-  _readDevToolsActivePort(profileDir) {
+  private _readDevToolsActivePort(profileDir: string): string | null {
     try {
       const filePath = path.join(profileDir, "DevToolsActivePort");
       const content = fs.readFileSync(filePath, "utf8").trim();
@@ -213,15 +236,7 @@ export class CDPMonitor {
     return null;
   }
 
-  /**
-   * Connect to the browser-level CDP WebSocket endpoint.
-   *
-   * During the connect() retry loop, an early close is expected — we set
-   * _retrying so the close handler doesn't fire the user callback or
-   * reject pending commands (connect() handles that itself).
-   */
-  _connectWebSocket(wsUrl) {
-    // Mark as retrying so the close handler stays quiet
+  private _connectWebSocket(wsUrl: string): Promise<void> {
     this._retrying = true;
 
     return new Promise((resolve, reject) => {
@@ -232,33 +247,26 @@ export class CDPMonitor {
         this.connected = true;
         this._setupMessageHandler();
         this._setupCloseHandler();
-        // Handshake not yet done — _retrying stays true until connect()
-        // finishes successfully (it clears the flag after
-        // _enableTargetDiscovery resolves).
         resolve();
       });
 
-      ws.once("error", (err) => {
+      ws.once("error", (err: Error) => {
         reject(new Error(`Failed to connect to CDP: ${err.message}`));
       });
     });
   }
 
-  /**
-   * Handle incoming CDP messages (command responses + events).
-   */
-  _setupMessageHandler() {
-    this.ws.on("message", (raw) => {
-      let msg;
+  private _setupMessageHandler(): void {
+    this.ws!.on("message", (raw: WebSocket.RawData) => {
+      let msg: CDPResponse;
       try {
-        msg = JSON.parse(raw.toString());
+        msg = JSON.parse(raw.toString()) as CDPResponse;
       } catch {
         return;
       }
 
-      // Command response
-      if ("id" in msg && this.pendingCommands.has(msg.id)) {
-        const { resolve, reject } = this.pendingCommands.get(msg.id);
+      if (msg.id !== undefined && this.pendingCommands.has(msg.id)) {
+        const { resolve, reject } = this.pendingCommands.get(msg.id)!;
         this.pendingCommands.delete(msg.id);
         if (msg.error) {
           reject(new Error(msg.error.message));
@@ -268,49 +276,35 @@ export class CDPMonitor {
         return;
       }
 
-      // Events
       if (msg.method) {
         this._handleEvent(msg.method, msg.params);
       }
     });
   }
 
-  /**
-   * Handle the WebSocket close event — this is the primary signal
-   * that the browser process is gone.
-   *
-   * During a connect() retry cycle (_retrying === true) we still reject
-   * pending commands (so the await in connect's try/catch unwinds), but
-   * we do NOT fire the user-facing close callback.
-   */
-  _setupCloseHandler() {
-    this.ws.on("close", () => {
+  private _setupCloseHandler(): void {
+    this.ws!.on("close", () => {
       this.connected = false;
 
-      // Always reject pending commands so connect()'s await chain unwinds.
       for (const [, { reject }] of this.pendingCommands) {
         reject(new Error("Browser disconnected"));
       }
       this.pendingCommands.clear();
 
-      // Only notify the user if we're past the initial handshake.
       if (!this._retrying) {
         this._notifyClose();
       }
     });
 
-    this.ws.on("error", () => {
-      // Errors usually precede close, ignore — close handler will fire
+    this.ws!.on("error", () => {
+      // Errors usually precede close — close handler will fire
     });
   }
 
-  /**
-   * Handle CDP events from the browser.
-   */
-  _handleEvent(method, params) {
+  private _handleEvent(method: string, params: unknown): void {
     switch (method) {
       case "Target.targetCreated": {
-        const { targetInfo } = params;
+        const { targetInfo } = params as TargetCreatedParams;
         if (targetInfo.type === "page") {
           this.pageTargets.set(targetInfo.targetId, targetInfo);
         }
@@ -318,11 +312,9 @@ export class CDPMonitor {
       }
 
       case "Target.targetDestroyed": {
-        const { targetId } = params;
+        const { targetId } = params as TargetDestroyedParams;
         this.pageTargets.delete(targetId);
 
-        // macOS: Chrome stays alive after last window closes.
-        // Explicitly close the browser when all page targets are gone.
         if (this.pageTargets.size === 0 && process.platform === "darwin") {
           this._send("Browser.close").catch(() => {});
         }
@@ -330,7 +322,7 @@ export class CDPMonitor {
       }
 
       case "Target.targetInfoChanged": {
-        const { targetInfo } = params;
+        const { targetInfo } = params as TargetCreatedParams;
         if (targetInfo.type === "page") {
           this.pageTargets.set(targetInfo.targetId, targetInfo);
         }
@@ -338,7 +330,7 @@ export class CDPMonitor {
       }
 
       case "Target.targetCrashed": {
-        const { targetId } = params;
+        const { targetId } = params as TargetDestroyedParams;
         this.pageTargets.delete(targetId);
 
         if (this.pageTargets.size === 0 && process.platform === "darwin") {
@@ -349,29 +341,22 @@ export class CDPMonitor {
     }
   }
 
-  /**
-   * Enable CDP target discovery so we can track page opens/closes.
-   */
-  async _enableTargetDiscovery() {
+  private async _enableTargetDiscovery(): Promise<void> {
     await this._send("Target.setDiscoverTargets", { discover: true });
 
-    // Populate initial page targets
-    const { targetInfos } = await this._send("Target.getTargets");
+    const { targetInfos } = (await this._send(
+      "Target.getTargets",
+    )) as GetTargetsResult;
     for (const info of targetInfos) {
       if (info.type === "page") {
         this.pageTargets.set(info.targetId, info);
       }
     }
 
-    // Handshake complete — from here on, a WS close means the browser
-    // really went away and the user callback should fire.
     this._retrying = false;
   }
 
-  /**
-   * Send a CDP command and wait for the response.
-   */
-  _send(method, params = {}) {
+  private _send(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (!this.ws || !this.connected) {
         reject(new Error("Not connected"));
@@ -384,10 +369,7 @@ export class CDPMonitor {
     });
   }
 
-  /**
-   * Notify the close callback (idempotent).
-   */
-  _notifyClose() {
+  private _notifyClose(): void {
     if (this.closeCallback) {
       const cb = this.closeCallback;
       this.closeCallback = null;
@@ -395,7 +377,7 @@ export class CDPMonitor {
     }
   }
 
-  _sleep(ms) {
+  private _sleep(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms));
   }
 }

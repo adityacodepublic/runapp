@@ -1,11 +1,19 @@
 import { exec } from "node:child_process";
 
+interface ExecResult {
+  error: Error | null;
+  stdout: string;
+  stderr: string;
+}
+
 export class SingleInstanceGuard {
-  constructor(mutexName) {
+  private mutexName: string;
+
+  constructor(mutexName: string) {
     this.mutexName = mutexName;
   }
 
-  async execCmd(command) {
+  private execCmd(command: string): Promise<ExecResult> {
     return new Promise((resolve) => {
       exec(command, { windowsHide: true }, (error, stdout, stderr) => {
         resolve({ error, stdout: stdout ?? "", stderr: stderr ?? "" });
@@ -13,7 +21,7 @@ export class SingleInstanceGuard {
     });
   }
 
-  async acquire() {
+  async acquire(): Promise<boolean> {
     const psScript = `
       $mutex = $null
       try {
@@ -34,7 +42,7 @@ export class SingleInstanceGuard {
     return true; // Simplified: assume success, return true for now
   }
 
-  async isAnotherInstanceRunning() {
+  async isAnotherInstanceRunning(): Promise<boolean> {
     const psScript = `
       $mutex = $null
       try {

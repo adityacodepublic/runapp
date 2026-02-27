@@ -4,9 +4,19 @@ import os from "node:os";
 import path from "node:path";
 
 // ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+export interface BrowserInfo {
+  name: string;
+  path: string;
+}
+
+// ---------------------------------------------------------------------------
 // Priority order — lower index = higher priority
 // ---------------------------------------------------------------------------
-const PRIORITY = {
+
+const PRIORITY: Record<string, number> = {
   Helium: 0,
   Chrome: 1,
   Edge: 2,
@@ -16,7 +26,7 @@ const PRIORITY = {
   Chromium: 6,
 };
 
-function priorityOf(name) {
+function priorityOf(name: string): number {
   for (const [key, val] of Object.entries(PRIORITY)) {
     if (name.toLowerCase().includes(key.toLowerCase())) return val;
   }
@@ -24,11 +34,12 @@ function priorityOf(name) {
 }
 
 // ---------------------------------------------------------------------------
-// Dedup + sort a [{name, path}] array by priority
+// Dedup + sort a BrowserInfo[] by priority
 // ---------------------------------------------------------------------------
-function dedup(browsers) {
-  const seen = new Set();
-  const unique = [];
+
+function dedup(browsers: BrowserInfo[]): BrowserInfo[] {
+  const seen = new Set<string>();
+  const unique: BrowserInfo[] = [];
   for (const b of browsers) {
     const key = b.path.toLowerCase();
     if (!seen.has(key)) {
@@ -44,17 +55,19 @@ function dedup(browsers) {
 // Convert a Windows absolute path (C:\...) to a WSL /mnt/ path.
 // Only called when running under WSL.
 // ---------------------------------------------------------------------------
-function winToWsl(winPath) {
+
+function winToWsl(winPath: string): string {
   // e.g. "C:\Users\pravi\AppData\Local" → "/mnt/c/Users/pravi/AppData/Local"
   return winPath
-    .replace(/^([A-Za-z]):\\/, (_, drive) => `/mnt/${drive.toLowerCase()}/`)
+    .replace(/^([A-Za-z]):\\/, (_, drive: string) => `/mnt/${drive.toLowerCase()}/`)
     .replace(/\\/g, "/");
 }
 
 // ---------------------------------------------------------------------------
 // Check file existence, swallowing all errors.
 // ---------------------------------------------------------------------------
-function exists(p) {
+
+function exists(p: string): boolean {
   try {
     return fs.existsSync(p);
   } catch {
@@ -66,7 +79,8 @@ function exists(p) {
 // Run a PowerShell command and return stdout as a string.
 // Throws on error so callers can catch and silently skip.
 // ---------------------------------------------------------------------------
-function runPowerShell(command) {
+
+function runPowerShell(command: string): string {
   return execFileSync("powershell.exe", [
     "-NoProfile",
     "-NonInteractive",
@@ -81,18 +95,23 @@ function runPowerShell(command) {
 }
 
 // ---------------------------------------------------------------------------
+// Resolved Windows special folders
+// ---------------------------------------------------------------------------
+
+interface WindowsFolders {
+  localAppData: string | null | undefined;
+  programFiles: string | null | undefined;
+  programFilesX86: string | null | undefined;
+}
+
+// ---------------------------------------------------------------------------
 // Resolve Windows special folders when running under WSL.
 // Falls back gracefully if PowerShell is unavailable.
-//
-// Fix #9: ProgramW6432 is the 64-bit PF on 32-bit processes — not the same
-//   as ProgramFiles(x86). We only use LOCALAPPDATA, ProgramFiles, and
-//   ProgramFiles(x86) (the WOW64 32-bit folder).
-// Fix #2: Use [Environment]::GetEnvironmentVariable for the (x86) key —
-//   the ${env:ProgramFiles(x86)} syntax is fragile in PS one-liners.
 // ---------------------------------------------------------------------------
-function getWindowsFolders() {
+
+function getWindowsFolders(): WindowsFolders {
   // Prefer env vars set by WSL interop (often already present)
-  const fromEnv = {
+  const fromEnv: WindowsFolders = {
     localAppData: process.env.LOCALAPPDATA,
     programFiles: process.env.PROGRAMFILES || process.env.ProgramFiles,
     programFilesX86:
@@ -103,8 +122,6 @@ function getWindowsFolders() {
     return fromEnv;
   }
 
-  // One PowerShell call to fetch whatever is missing.
-  // Use [Environment]::GetEnvironmentVariable() — safe for keys with parens.
   try {
     const out = runPowerShell(
       "[Environment]::GetFolderPath('LocalApplicationData') + '|' + " +
@@ -124,10 +141,9 @@ function getWindowsFolders() {
 
 // ---------------------------------------------------------------------------
 // Convert a Windows base dir + relative path to the correct platform path.
-// On win32: plain path.join.
-// On linux (WSL): convert base to /mnt/ and use forward slashes.
 // ---------------------------------------------------------------------------
-function buildPath(base, rel) {
+
+function buildPath(base: string, rel: string): string {
   if (process.platform === "linux") {
     const wslBase = base.startsWith("/mnt/") ? base : winToWsl(base);
     return path.posix.join(wslBase, rel.replace(/\\/g, "/"));
@@ -136,44 +152,52 @@ function buildPath(base, rel) {
 }
 
 // ---------------------------------------------------------------------------
-// Guard: skip chrome_proxy.exe (the Windows stub that instantly delegates)
+// Guard: skip chrome_proxy.exe
 // ---------------------------------------------------------------------------
-function isProxyExe(p) {
+
+function isProxyExe(p: string): boolean {
   return p.toLowerCase().endsWith("chrome_proxy.exe");
 }
 
 // ---------------------------------------------------------------------------
 // Layer 1 — Filesystem scan (Windows / WSL)
 // ---------------------------------------------------------------------------
-function filesystemScanWindows(folders) {
+
+interface Candidate {
+  name: string;
+  rel: string;
+  base: string;
+}
+
+function filesystemScanWindows(folders: WindowsFolders): BrowserInfo[] {
   const { localAppData: L, programFiles: PF, programFilesX86: PF86 } = folders;
 
-  const candidates = [
+  const candidates: Array<Candidate | false> = [
     // %LOCALAPPDATA% — per-user installs
-    L && { name: "Helium",        rel: "imput\\Helium\\Application\\chrome.exe",              base: L   },
-    L && { name: "Chrome",        rel: "Google\\Chrome\\Application\\chrome.exe",             base: L   },
-    L && { name: "Chrome Canary", rel: "Google\\Chrome SxS\\Application\\chrome.exe",         base: L   },
-    L && { name: "Chromium",      rel: "Chromium\\Application\\chrome.exe",                   base: L   },
-    L && { name: "Brave",         rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",base: L   },
-    L && { name: "Vivaldi",       rel: "Vivaldi\\Application\\vivaldi.exe",                   base: L   },
-    L && { name: "Opera",         rel: "Programs\\Opera\\opera.exe",                          base: L   },
-    // Fix #7: Opera GX launcher.exe is a stub — use opera.exe instead
-    L && { name: "Opera GX",      rel: "Programs\\Opera GX\\opera.exe",                       base: L   },
+    L ? { name: "Helium",        rel: "imput\\Helium\\Application\\chrome.exe",               base: L   } : false,
+    L ? { name: "Chrome",        rel: "Google\\Chrome\\Application\\chrome.exe",              base: L   } : false,
+    L ? { name: "Chrome Canary", rel: "Google\\Chrome SxS\\Application\\chrome.exe",          base: L   } : false,
+    L ? { name: "Chromium",      rel: "Chromium\\Application\\chrome.exe",                    base: L   } : false,
+    L ? { name: "Brave",         rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe", base: L   } : false,
+    L ? { name: "Vivaldi",       rel: "Vivaldi\\Application\\vivaldi.exe",                    base: L   } : false,
+    L ? { name: "Opera",         rel: "Programs\\Opera\\opera.exe",                           base: L   } : false,
+    L ? { name: "Opera GX",      rel: "Programs\\Opera GX\\opera.exe",                        base: L   } : false,
     // %PROGRAMFILES(X86)% — machine-wide 32-bit installs
-    PF86 && { name: "Edge",   rel: "Microsoft\\Edge\\Application\\msedge.exe",                base: PF86 },
-    PF86 && { name: "Chrome", rel: "Google\\Chrome\\Application\\chrome.exe",                 base: PF86 },
-    PF86 && { name: "Brave",  rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",    base: PF86 },
+    PF86 ? { name: "Edge",   rel: "Microsoft\\Edge\\Application\\msedge.exe",                base: PF86 } : false,
+    PF86 ? { name: "Chrome", rel: "Google\\Chrome\\Application\\chrome.exe",                 base: PF86 } : false,
+    PF86 ? { name: "Brave",  rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",    base: PF86 } : false,
     // %PROGRAMFILES% — machine-wide 64-bit installs
-    PF && { name: "Chrome", rel: "Google\\Chrome\\Application\\chrome.exe",                   base: PF  },
-    PF && { name: "Edge",   rel: "Microsoft\\Edge\\Application\\msedge.exe",                  base: PF  },
-    PF && { name: "Brave",  rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",      base: PF  },
-  ].filter(Boolean);
+    PF ? { name: "Chrome", rel: "Google\\Chrome\\Application\\chrome.exe",                   base: PF  } : false,
+    PF ? { name: "Edge",   rel: "Microsoft\\Edge\\Application\\msedge.exe",                  base: PF  } : false,
+    PF ? { name: "Brave",  rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",      base: PF  } : false,
+  ];
 
-  const found = [];
-  for (const { name, rel, base } of candidates) {
-    const fullPath = buildPath(base, rel);
+  const found: BrowserInfo[] = [];
+  for (const c of candidates) {
+    if (!c) continue;
+    const fullPath = buildPath(c.base, c.rel);
     if (!isProxyExe(fullPath) && exists(fullPath)) {
-      found.push({ name, path: fullPath });
+      found.push({ name: c.name, path: fullPath });
     }
   }
   return found;
@@ -181,15 +205,9 @@ function filesystemScanWindows(folders) {
 
 // ---------------------------------------------------------------------------
 // Layer 2 — Windows Registry via PowerShell
-//
-// Fix #3: Join script lines with \n so PowerShell parses foreach/if blocks
-//         correctly, then Base64-encode to avoid quoting hell entirely.
-// Fix #4: Extract only the quoted exe token from the command value — the
-//         registry value often includes arguments after the path.
 // ---------------------------------------------------------------------------
-function registryScanWindows() {
-  // We build a PS script and pass it via -EncodedCommand to sidestep all
-  // quoting issues between Node string → shell → PowerShell.
+
+function registryScanWindows(): BrowserInfo[] {
   const script = [
     "$ProgressPreference = 'SilentlyContinue'",
     "$browsers = @()",
@@ -204,8 +222,6 @@ function registryScanWindows() {
     "      $name = $_.PSChildName",
     "      $cmd = (Get-ItemProperty \"$($_.PSPath)\\shell\\open\\command\" -ErrorAction SilentlyContinue).'(default)'",
     "      if ($cmd) {",
-    // Fix #4: strip trailing args — extract first double-quoted token, or
-    // first whitespace-delimited token if no quotes present.
     "        if ($cmd -match '^\"([^\"]+)\"') { $exe = $Matches[1] }",
     "        else { $exe = ($cmd -split '\\s+')[0] }",
     "        $browsers += \"$name|$exe\"",
@@ -216,10 +232,9 @@ function registryScanWindows() {
     "$browsers | Select-Object -Unique",
   ].join("\n");
 
-  // Base64-encode the script (UTF-16LE — what PowerShell -EncodedCommand expects)
   const encoded = Buffer.from(script, "utf16le").toString("base64");
 
-  let out;
+  let out: string;
   try {
     out = execFileSync("powershell.exe", [
       "-NoProfile",
@@ -235,7 +250,7 @@ function registryScanWindows() {
     return [];
   }
 
-  const found = [];
+  const found: BrowserInfo[] = [];
   for (const line of out.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -247,11 +262,8 @@ function registryScanWindows() {
     const rawPath = trimmed.slice(pipeIdx + 1).trim();
 
     if (!rawPath) continue;
-
-    // Skip chrome_proxy.exe
     if (isProxyExe(rawPath)) continue;
 
-    // Skip legacy IE / old HTML-based Edge (not Chromium)
     const lowerRaw = rawPath.toLowerCase();
     if (
       lowerRaw.includes("iexplore.exe") ||
@@ -260,7 +272,6 @@ function registryScanWindows() {
       continue;
     }
 
-    // Derive a friendly name from the registry key name
     let name = regName;
     if (/google.chrome.canary/i.test(regName)) name = "Chrome Canary";
     else if (/google.chrome/i.test(regName)) name = "Chrome";
@@ -272,10 +283,8 @@ function registryScanWindows() {
     else if (/microsoft.edge/i.test(regName) || /msedge/i.test(regName)) name = "Edge";
     else if (/helium/i.test(regName)) name = "Helium";
 
-    // Fix #7: skip Opera GX if it resolved to launcher.exe
     if (name === "Opera GX" && lowerRaw.endsWith("launcher.exe")) continue;
 
-    // On WSL: convert Windows path to /mnt/ path
     const resolvedPath =
       process.platform === "linux" ? winToWsl(rawPath) : rawPath;
 
@@ -289,13 +298,9 @@ function registryScanWindows() {
 
 // ---------------------------------------------------------------------------
 // Layer 3 — where.exe fallback (PATH-based installs on Windows / WSL)
-//
-// Fix #1: Call where.exe once per exe name via execFileSync (proper arg array)
-//         instead of joining all names into one shell string.
-//         Also removed the `2>nul` shell redirect — not needed with execFileSync
-//         since stderr is simply discarded when the command throws.
 // ---------------------------------------------------------------------------
-function whereExeFallback() {
+
+function whereExeFallback(): BrowserInfo[] {
   const candidates = [
     { exe: "chrome.exe",   name: "Chrome"  },
     { exe: "msedge.exe",   name: "Edge"    },
@@ -304,12 +309,9 @@ function whereExeFallback() {
     { exe: "opera.exe",    name: "Opera"   },
   ];
 
-  const found = [];
+  const found: BrowserInfo[] = [];
   for (const { exe, name } of candidates) {
     try {
-      // where.exe prints one path per line; take the first match.
-      // stdio: pipe all three streams so "INFO: Could not find files..." on
-      // stderr does not bleed through to the parent process's terminal.
       const raw = execFileSync("where.exe", [exe], {
         windowsHide: true,
         encoding: "utf8",
@@ -336,9 +338,9 @@ function whereExeFallback() {
 
 // ---------------------------------------------------------------------------
 // Windows / WSL combined detection
-// Fix #5: All three layers are synchronous — drop the misleading async wrapper.
 // ---------------------------------------------------------------------------
-function findWindows() {
+
+function findWindows(): BrowserInfo[] {
   const folders = getWindowsFolders();
   const layer1 = filesystemScanWindows(folders);
   const layer2 = registryScanWindows();
@@ -348,12 +350,24 @@ function findWindows() {
 
 // ---------------------------------------------------------------------------
 // macOS detection
-// Fix #5: Synchronous filesystem scan + sync execFileSync — no async needed.
 // ---------------------------------------------------------------------------
-function findMacOS() {
+
+interface MacAppEntry {
+  name: string;
+  app: string;
+  exe: string;
+}
+
+interface MacBundleEntry {
+  id: string;
+  name: string;
+  exe: string;
+}
+
+function findMacOS(): BrowserInfo[] {
   const home = os.homedir();
 
-  const knownApps = [
+  const knownApps: MacAppEntry[] = [
     { name: "Chrome",        app: "Google Chrome",        exe: "Google Chrome"        },
     { name: "Chrome Canary", app: "Google Chrome Canary", exe: "Google Chrome Canary" },
     { name: "Chromium",      app: "Chromium",             exe: "Chromium"             },
@@ -364,9 +378,8 @@ function findMacOS() {
     { name: "Opera GX",      app: "Opera GX",             exe: "Opera GX"             },
   ];
 
-  const found = [];
+  const found: BrowserInfo[] = [];
 
-  // Layer 1 — known .app paths in /Applications and ~/Applications
   for (const { name, app, exe } of knownApps) {
     for (const base of ["/Applications", path.join(home, "Applications")]) {
       const p = path.join(base, `${app}.app`, "Contents", "MacOS", exe);
@@ -377,12 +390,9 @@ function findMacOS() {
     }
   }
 
-  // Layer 2 — mdfind (Spotlight) fallback for non-standard install locations
-  // Fix #10: only probe via mdfind if Layer 1 didn't already find this browser,
-  //          avoiding redundant work and duplicate entries before dedup.
   const foundNames = new Set(found.map((b) => b.name));
 
-  const bundleIds = [
+  const bundleIds: MacBundleEntry[] = [
     { id: "com.google.Chrome",         name: "Chrome",        exe: "Google Chrome"        },
     { id: "com.google.Chrome.canary",  name: "Chrome Canary", exe: "Google Chrome Canary" },
     { id: "org.chromium.Chromium",     name: "Chromium",      exe: "Chromium"             },
@@ -394,7 +404,7 @@ function findMacOS() {
   ];
 
   for (const { id, name, exe } of bundleIds) {
-    if (foundNames.has(name)) continue; // already found via filesystem scan
+    if (foundNames.has(name)) continue;
 
     try {
       const appPath = execFileSync(
@@ -421,12 +431,11 @@ function findMacOS() {
 
 // ---------------------------------------------------------------------------
 // Linux detection
-// Fix #5: All sync — no async needed.
 // ---------------------------------------------------------------------------
-function findLinux() {
-  const found = [];
 
-  // Layer 1 — .desktop file scan
+function findLinux(): BrowserInfo[] {
+  const found: BrowserInfo[] = [];
+
   const desktopDirs = [
     "/usr/share/applications",
     path.join(os.homedir(), ".local", "share", "applications"),
@@ -437,7 +446,7 @@ function findLinux() {
 
   for (const dir of desktopDirs) {
     if (!exists(dir)) continue;
-    let entries;
+    let entries: string[];
     try {
       entries = fs.readdirSync(dir);
     } catch {
@@ -453,21 +462,15 @@ function findLinux() {
           .find((l) => l.startsWith("Exec="));
         if (!execLine) continue;
 
-        // Fix #8: handle "Exec=env VAR=value /path/to/exe %U" prefixes.
-        // Walk tokens until we find one that looks like an absolute path.
         const tokens = execLine.slice(5).trim().split(/\s+/);
-        let exe = null;
+        let exe: string | null = null;
         for (const token of tokens) {
-          // Skip field codes (%U, %F, etc.) and VAR=value assignments
           if (token.startsWith("%") || token.includes("=")) continue;
-          // Skip known wrapper commands that are not the browser binary
           if (token === "env" || token === "sudo" || token === "nice") continue;
-          // First remaining token that starts with / is the binary
           if (token.startsWith("/")) {
             exe = token;
             break;
           }
-          // Relative path or bare name — take as-is (which will resolve below)
           exe = token;
           break;
         }
@@ -476,7 +479,6 @@ function findLinux() {
         if (!chromiumExePattern.test(exe)) continue;
         if (!exists(exe)) continue;
 
-        // Derive name from executable path
         let name = "Chromium";
         if (/google-chrome/i.test(exe)) name = "Chrome";
         else if (/brave/i.test(exe)) name = "Brave";
@@ -522,10 +524,9 @@ function findLinux() {
 
 // ---------------------------------------------------------------------------
 // Detect whether we are running inside WSL
-// Fix #6: Also check /proc/version as a fallback for kernels that don't
-//         include "microsoft" in os.release().
 // ---------------------------------------------------------------------------
-function isWSL() {
+
+function isWSL(): boolean {
   if (process.platform !== "linux") return false;
   if (os.release().toLowerCase().includes("microsoft")) return true;
   try {
@@ -545,15 +546,13 @@ function isWSL() {
 /**
  * Detect all installed Chromium-based browsers on the current platform.
  * Returns an array of { name, path } sorted by priority (best first).
- *
- * @returns {Array<{name: string, path: string}>}
  */
-export function detectBrowsers() {
+export function detectBrowsers(): BrowserInfo[] {
   try {
     if (process.platform === "win32") return findWindows();
-    if (isWSL()) return findWindows(); // findWindows() is WSL-aware via winToWsl()
+    if (isWSL()) return findWindows();
     if (process.platform === "darwin") return findMacOS();
-    return findLinux(); // native Linux
+    return findLinux();
   } catch {
     return [];
   }
@@ -562,12 +561,12 @@ export function detectBrowsers() {
 /**
  * Find the best available browser, optionally matching a preference string.
  *
- * @param {string} [preference] - Substring matched against browser names (case-insensitive).
+ * @param preference - Substring matched against browser names (case-insensitive).
  *   e.g. "helium", "chrome", "edge". If the preferred browser is not found,
  *   silently falls back to the highest-priority available browser.
- * @returns {string|null} Absolute path to the browser binary, or null if none found.
+ * @returns Absolute path to the browser binary, or null if none found.
  */
-export function findBrowser(preference) {
+export function findBrowser(preference?: string): string | null {
   const browsers = detectBrowsers();
   if (!browsers.length) return null;
 
@@ -575,7 +574,6 @@ export function findBrowser(preference) {
     const pref = preference.toLowerCase();
     const match = browsers.find((b) => b.name.toLowerCase().includes(pref));
     if (match) return match.path;
-    // Silent fallback — preferred browser not found, use highest-priority available
   }
 
   return browsers[0].path;

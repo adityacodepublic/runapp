@@ -2,11 +2,37 @@
   "name": "app-launcher",
   "version": "1.0.0",
   "description": "Launch applications with window monitoring, tray icon, and graceful shutdown",
-  "main": "index.js",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "type": "module",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./lib/browser-detector": {
+      "import": "./dist/lib/browser-detector.js",
+      "types": "./dist/lib/browser-detector.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch"
+  },
   "dependencies": {
     "ws": "^8.18.0"
   },
-  "keywords": ["launcher", "process-manager", "windows", "tray"],
+  "devDependencies": {
+    "@types/node": "^25.3.2",
+    "@types/ws": "^8.18.1",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3"
+  },
+  "keywords": [
+    "launcher",
+    "process-manager",
+    "windows",
+    "tray"
+  ],
   "license": "MIT"
 }

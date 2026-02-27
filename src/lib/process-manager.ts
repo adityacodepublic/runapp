@@ -1,38 +1,94 @@
 import { exec, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 
 const isWindows = process.platform === "win32";
 
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+export interface PortCheck {
+  url: string;
+  timeout?: number;
+}
+
+/** Structured form: explicit cmd + args array. */
+interface ProcessConfigStructured {
+  name: string;
+  cmd: string;
+  args: string[];
+  /** Single-string command is not used when cmd is provided. */
+  command?: never;
+  path?: string;
+  env?: Record<string, string>;
+  portCheck?: PortCheck;
+}
+
+/** Shorthand form: single string command (auto-split on whitespace). */
+interface ProcessConfigCommand {
+  name: string;
+  command: string;
+  /** Explicit cmd/args are not used when command string is provided. */
+  cmd?: never;
+  args?: never;
+  path?: string;
+  env?: Record<string, string>;
+  portCheck?: PortCheck;
+}
+
+export type ProcessConfig = ProcessConfigStructured | ProcessConfigCommand;
+
+interface ManagedProcess {
+  name: string;
+  process: ChildProcess;
+  pid: number | undefined;
+  port: string | null;
+  logPath: string | null;
+}
+
+interface ExecResult {
+  error: Error | null;
+  stdout: string;
+  stderr: string;
+}
+
+// ---------------------------------------------------------------------------
+// ProcessManager
+// ---------------------------------------------------------------------------
+
 export class ProcessManager {
-  constructor(logsDir) {
+  private logsDir: string | undefined;
+  private processes: ManagedProcess[] = [];
+
+  constructor(logsDir?: string) {
     this.logsDir = logsDir;
-    this.processes = [];
     if (logsDir) {
       this.ensureDir();
     }
   }
 
-  ensureDir() {
+  private ensureDir(): void {
     if (this.logsDir && !fs.existsSync(this.logsDir)) {
       fs.mkdirSync(this.logsDir, { recursive: true });
     }
   }
 
-  getLogPath(name) {
+  private getLogPath(name: string): string | null {
     if (!this.logsDir) return null;
     const sanitized = name.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
     return `${this.logsDir}/${sanitized}.log`;
   }
 
-  clearLog(name) {
+  private clearLog(name: string): void {
     const logPath = this.getLogPath(name);
     if (logPath) {
       fs.writeFileSync(logPath, "", "utf8");
     }
   }
 
-  async execCmd(command) {
+  async execCmd(command: string): Promise<ExecResult> {
     return new Promise((resolve) => {
       exec(command, { windowsHide: true }, (error, stdout, stderr) => {
         resolve({ error, stdout: stdout ?? "", stderr: stderr ?? "" });
@@ -40,12 +96,12 @@ export class ProcessManager {
     });
   }
 
-  async getListeningPids(port) {
+  async getListeningPids(port: number): Promise<string[]> {
     if (isWindows) {
       const { stdout } = await this.execCmd(
         `netstat -ano -p tcp | findstr :${port}`,
       );
-      const pids = new Set();
+      const pids = new Set<string>();
       const lines = stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -72,7 +128,7 @@ export class ProcessManager {
     return pids;
   }
 
-  async killPids(pids) {
+  async killPids(pids: string[]): Promise<void> {
     for (const pid of pids) {
       try {
         if (isWindows) {
@@ -86,12 +142,12 @@ export class ProcessManager {
     }
   }
 
-  async freePort(port) {
+  async freePort(port: number): Promise<void> {
     const pids = await this.getListeningPids(port);
     if (pids.length > 0) {
       await this.killPids(pids);
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise<void>((r) => setTimeout(r, 500));
     const leftover = await this.getListeningPids(port);
     if (leftover.length > 0) {
       throw new Error(
@@ -100,12 +156,12 @@ export class ProcessManager {
     }
   }
 
-  parseUrlPort(url) {
+  private parseUrlPort(url: string): { host: string; port: number } {
     const parsed = new URL(url);
     return { host: parsed.hostname, port: Number(parsed.port || 80) };
   }
 
-  checkPortOpen(url) {
+  checkPortOpen(url: string): Promise<boolean> {
     const { host, port } = this.parseUrlPort(url);
     return new Promise((resolve) => {
       const socket = new net.Socket();
@@ -125,45 +181,47 @@ export class ProcessManager {
     });
   }
 
-  async waitForPort(url, timeoutMs) {
+  async waitForPort(url: string, timeoutMs: number): Promise<boolean> {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       if (await this.checkPortOpen(url)) return true;
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise<void>((r) => setTimeout(r, 1000));
     }
     return false;
   }
 
-  start(config) {
-    let { name, cmd, args, path: cwd, env, portCheck } = config;
+  start(config: ProcessConfig): ChildProcess {
+    const { name, path: cwd, env, portCheck } = config;
     const logPath = this.getLogPath(name);
 
-    // Support single-string command: "node dist/index.js" → cmd + args
-    // cmd/args take precedence if both are provided
-    if (!cmd && config.command) {
+    // Resolve cmd + args from either form
+    let cmd: string;
+    let args: string[];
+
+    if (config.cmd !== undefined) {
+      cmd = config.cmd;
+      args = config.args;
+    } else {
       const parts = config.command.trim().split(/\s+/);
       cmd = parts[0];
       args = parts.slice(1);
     }
 
-    // Clear previous log if logging is enabled
     this.clearLog(name);
 
     const child = spawn(cmd, args, {
       cwd,
       windowsHide: true,
-      detached: !isWindows, // detached on Unix for process group kill
+      detached: !isWindows,
       env: env ? { ...process.env, ...env } : process.env,
     });
 
-    // Only pipe to log file if logsDir is provided
     if (logPath) {
       const logStream = fs.createWriteStream(logPath, { flags: "a" });
       child.stdout?.pipe(logStream);
       child.stderr?.pipe(logStream);
     }
 
-    // Store PID and port for proper cleanup
     this.processes.push({
       name,
       process: child,
@@ -175,7 +233,7 @@ export class ProcessManager {
     return child;
   }
 
-  async stopAll() {
+  async stopAll(): Promise<void> {
     // Phase 1: Graceful kill
     for (const { pid } of this.processes) {
       if (!pid) continue;
@@ -183,7 +241,6 @@ export class ProcessManager {
         if (isWindows) {
           await this.execCmd(`taskkill /PID ${pid} /T /F`);
         } else {
-          // Kill the process group (negative PID) with SIGTERM for graceful shutdown
           process.kill(-pid, "SIGTERM");
         }
       } catch {
@@ -193,7 +250,7 @@ export class ProcessManager {
 
     // Phase 2 (Unix only): Wait briefly, then SIGKILL any survivors
     if (!isWindows) {
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise<void>((r) => setTimeout(r, 3000));
       for (const { pid } of this.processes) {
         if (!pid) continue;
         try {
@@ -204,7 +261,7 @@ export class ProcessManager {
       }
     }
 
-    // Phase 3: Fallback — explicitly free any ports that might still be in use
+    // Phase 3: Fallback — free any ports still in use
     for (const { port } of this.processes) {
       if (port) {
         try {
