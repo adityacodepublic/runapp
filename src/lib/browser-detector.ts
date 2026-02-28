@@ -3,18 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// ---------------------------------------------------------------------------
 // Public types
-// ---------------------------------------------------------------------------
 
 export interface BrowserInfo {
   name: string;
   path: string;
 }
 
-// ---------------------------------------------------------------------------
 // Priority order — lower index = higher priority
-// ---------------------------------------------------------------------------
 
 const PRIORITY: Record<string, number> = {
   Helium: 0,
@@ -33,9 +29,7 @@ function priorityOf(name: string): number {
   return 99;
 }
 
-// ---------------------------------------------------------------------------
 // Dedup + sort a BrowserInfo[] by priority
-// ---------------------------------------------------------------------------
 
 function dedup(browsers: BrowserInfo[]): BrowserInfo[] {
   const seen = new Set<string>();
@@ -51,10 +45,8 @@ function dedup(browsers: BrowserInfo[]): BrowserInfo[] {
   return unique;
 }
 
-// ---------------------------------------------------------------------------
 // Convert a Windows absolute path (C:\...) to a WSL /mnt/ path.
 // Only called when running under WSL.
-// ---------------------------------------------------------------------------
 
 function winToWsl(winPath: string): string {
   // e.g. "C:\Users\pravi\AppData\Local" → "/mnt/c/Users/pravi/AppData/Local"
@@ -63,9 +55,7 @@ function winToWsl(winPath: string): string {
     .replace(/\\/g, "/");
 }
 
-// ---------------------------------------------------------------------------
-// Check file existence, swallowing all errors.
-// ---------------------------------------------------------------------------
+// Check file existence (ignore errors).
 
 function exists(p: string): boolean {
   try {
@@ -75,10 +65,7 @@ function exists(p: string): boolean {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Run a PowerShell command and return stdout as a string.
-// Throws on error so callers can catch and silently skip.
-// ---------------------------------------------------------------------------
+// Run a PowerShell command and return stdout as a string. Throws on error.
 
 function runPowerShell(command: string): string {
   return execFileSync("powershell.exe", [
@@ -94,9 +81,7 @@ function runPowerShell(command: string): string {
   }).trim();
 }
 
-// ---------------------------------------------------------------------------
 // Resolved Windows special folders
-// ---------------------------------------------------------------------------
 
 interface WindowsFolders {
   localAppData: string | undefined;
@@ -104,10 +89,7 @@ interface WindowsFolders {
   programFilesX86: string | undefined;
 }
 
-// ---------------------------------------------------------------------------
-// Resolve Windows special folders when running under WSL.
-// Falls back gracefully if PowerShell is unavailable.
-// ---------------------------------------------------------------------------
+// Resolve Windows special folders when running under WSL. Falls back if PowerShell is unavailable.
 
 function getWindowsFolders(): WindowsFolders {
   // Prefer env vars set by WSL interop (often already present)

@@ -83,7 +83,7 @@ export class ProcessManager {
   private logsDir: string | undefined;
   private processes: ManagedProcess[] = [];
   private retryStates = new Map<string, RetryState>();
-  /** Set to true during stopAll() so exit listeners skip retry logic. */
+  // True during stopAll() so exit listeners skip retry logic.
   private stopping = false;
 
   constructor(logsDir?: string) {
@@ -266,19 +266,9 @@ export class ProcessManager {
   }
 
   /**
-   * Start a process and automatically restart it if it crashes.
-   *
-   * Retry policy:
-   *   - Budget of RETRY_MAX (10) restarts per RETRY_WINDOW_MS (60 s) window.
-   *   - Window resets when the process has been stable for >= 60 s (stability reset):
-   *     if the gap since `windowStart` exceeds 60 s, the crash count resets to 0.
-   *   - When the budget is exhausted within a window, `onExhausted(name)` is called
-   *     and the process is left dead.
-   *   - No retry fires while stopAll() is in progress.
-   *   - Re-entrancy guard: if a restart is already in flight, duplicate exit events
-   *     are ignored.
-   *   - If the config has a portCheck, the launcher waits for the port to be free
-   *     before spawning the replacement (prevents port-conflict duplicate crash chains).
+   * Start a process and restart it on crashes according to a retry budget.
+   * Budget: RETRY_MAX restarts per RETRY_WINDOW_MS. Window resets after stability.
+   * When exhausted, `onExhausted(name)` is called. Port checks delay restarts.
    */
   startWithRetry(
     config: ProcessConfig,
@@ -314,9 +304,7 @@ export class ProcessManager {
         const crashTime = Date.now();
         const elapsed = crashTime - state.windowStart;
 
-        // Bug 1 fix: stability-reset window.
-        // If the process was stable for >= RETRY_WINDOW_MS since the window
-        // started, reset the budget entirely and begin a fresh window.
+        // Stability-reset: if stable for >= RETRY_WINDOW_MS, reset the budget.
         if (elapsed >= RETRY_WINDOW_MS) {
           state.crashTimestamps = [];
           state.windowStart = crashTime;
@@ -339,8 +327,7 @@ export class ProcessManager {
         console.log(`[${config.name}] Restarting in ${RETRY_BACKOFF_MS}ms...`);
 
         setTimeout(() => {
-          // Wrap the async body so any unexpected throw becomes a logged
-          // rejection rather than a silent unhandled Promise rejection.
+           // Execute async restart logic and log any unexpected errors.
           (async () => {
           if (this.stopping) {
             state.retrying = false;

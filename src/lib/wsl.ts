@@ -10,7 +10,7 @@ export function sanitize(value: string): string {
   return value.replace(/['"\\`\n\r]/g, " ").slice(0, 200);
 }
 
-/** Cache the WSL detection result so /proc/version is only read once. */
+// Cache the WSL detection result so /proc/version is only read once.
 let _isWSL: boolean | undefined;
 
 /**
@@ -22,8 +22,7 @@ export function isWSL(): boolean {
     if (process.platform !== "linux") {
       _isWSL = false;
     } else if (os.release().toLowerCase().includes("microsoft")) {
-      // Kernel release string contains "microsoft" on WSL 1 and WSL 2.
-      // Faster than reading /proc/version since it's already in memory.
+      // Kernel release contains "microsoft" on WSL 1/2 — faster than reading /proc/version.
       _isWSL = true;
     } else {
       try {
@@ -47,8 +46,7 @@ export function getWindowsTempDir(): string {
   if (process.platform === "win32") {
     return os.tmpdir();
   }
-  // WSL: resolve Windows %TEMP% path
-  // cmd.exe /c echo %TEMP% returns the Windows-native path; convert it.
+  // WSL: resolve Windows %TEMP% path via `cmd.exe /c echo %TEMP%` and wslpath.
   try {
     const winPath = spawnSync("cmd.exe", ["/c", "echo", "%TEMP%"], {
       windowsHide: true,

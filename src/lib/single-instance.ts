@@ -9,16 +9,8 @@ interface LockData {
 
 /**
  * Cross-platform single-instance guard using a lock file with PID validation.
- *
- * Strategy:
- *  1. A lock file is written to `os.tmpdir()` containing `{ pid, startedAt }`.
- *  2. To check if another instance is running, the lock file is read and the
- *     stored PID is tested for liveness via `process.kill(pid, 0)`.
- *  3. Stale lock files (left behind after a crash / SIGKILL) are detected
- *     because the recorded PID is no longer alive.
- *  4. The lock file is cleaned up on graceful exit via `process.on('exit')`.
- *
- * Works on Windows, macOS, and Linux with zero dependencies.
+ * The lock file contains `{ pid, startedAt }`. Liveness is checked via
+ * `process.kill(pid, 0)`. Stale locks are overwritten. The lock is removed on exit.
  */
 export class SingleInstanceGuard {
   private readonly lockPath: string;
@@ -76,7 +68,7 @@ export class SingleInstanceGuard {
       // EEXIST — a lock file already exists; fall through.
     }
 
-    // A lock file exists. Read it and decide.
+    // A lock file exists; read it and decide.
     const existing = this.readLock();
 
     if (existing) {
@@ -92,7 +84,7 @@ export class SingleInstanceGuard {
       }
     }
 
-    // The existing lock is stale (or unreadable). Overwrite it.
+    // Existing lock is stale or unreadable; overwrite it.
     try {
       fs.writeFileSync(this.lockPath, content, { mode: 0o644 });
       this.registerCleanup();
@@ -169,8 +161,7 @@ export class SingleInstanceGuard {
 
   /**
    * Register a `process.on('exit')` handler that removes the lock file.
-   * This is the safety net for cases where `release()` is never called
-   * explicitly (e.g. an unhandled exception triggers process exit).
+    * Safety net: removes the lock file if `release()` wasn't called.
    */
   private registerCleanup(): void {
     if (this.exitHandler) return;
@@ -181,9 +172,9 @@ export class SingleInstanceGuard {
         if (lock && lock.pid === process.pid) {
           fs.unlinkSync(this.lockPath);
         }
-      } catch {
-        // Best-effort cleanup.
-      }
+    } catch {
+      // Ignore errors during cleanup.
+    }
     };
 
     process.on("exit", this.exitHandler);

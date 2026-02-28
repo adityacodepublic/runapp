@@ -1,19 +1,10 @@
 /**
- * Pure-JS ICO parser. Extracts embedded PNG frames from ICO files.
- *
- * The ICO format is simple:
- *   - 6-byte header: reserved (2), type (2, 1=ICO), image count (2)
- *   - 16-byte directory entry per image: width, height, bpp, data offset, size
- *   - Image data: either raw BMP (without BITMAPFILEHEADER) or embedded PNG
- *
- * Modern ICO files (Windows Vista+) store 256x256 frames as PNG-compressed
- * data. We detect PNG frames by checking for the PNG magic bytes (\x89PNG)
- * and extract them verbatim — no decoding or re-encoding required.
- *
- * Zero dependencies.
+ * Pure-JS ICO parser that extracts embedded PNG frames.
+ * ICO files often store PNG-compressed frames (e.g. 256x256). We detect
+ * PNG frames by their magic bytes and return the raw PNG bytes.
  */
 
-/** PNG file signature: \x89PNG\r\n\x1a\n */
+/** PNG file signature bytes. */
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 interface IcoImage {
@@ -24,9 +15,7 @@ interface IcoImage {
   data: Buffer;
 }
 
-/**
- * Parse an ICO file buffer and return all image frames.
- */
+/** Parse an ICO file buffer and return image frames. */
 export function parseIco(buffer: Buffer): IcoImage[] {
   if (buffer.length < 6) {
     throw new Error("Invalid ICO: file too short");
@@ -76,10 +65,8 @@ export function parseIco(buffer: Buffer): IcoImage[] {
 }
 
 /**
- * Extract the largest PNG frame from an ICO file buffer.
- *
- * Returns the raw PNG bytes (a valid .png file), or `null` if the ICO
- * contains only BMP frames (pre-Vista icons).
+ * Extract the largest PNG frame from an ICO buffer.
+ * Returns raw PNG bytes, or `null` if no PNG frames are present.
  */
 export function extractLargestPng(icoBuffer: Buffer): Buffer | null {
   const images = parseIco(icoBuffer);

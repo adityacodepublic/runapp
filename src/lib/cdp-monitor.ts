@@ -10,9 +10,7 @@ import WebSocket from "ws";
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 1500;
 
-// ---------------------------------------------------------------------------
 // CDP types
-// ---------------------------------------------------------------------------
 
 interface TargetInfo {
   targetId: string;
@@ -52,13 +50,11 @@ export interface CDPConnectOptions {
   profileDir?: string;
 }
 
-// ---------------------------------------------------------------------------
 // CDPMonitor
-// ---------------------------------------------------------------------------
 
 export class CDPMonitor {
   private ws: WebSocket | null = null;
-  /** The set of currently open page targets, keyed by targetId. Read-only externally. */
+  /** Map of currently open page targets, keyed by targetId. */
   readonly pageTargets: Map<string, TargetInfo> = new Map();
   private closeCallback: (() => void) | null = null;
   private connected = false;
@@ -71,12 +67,9 @@ export class CDPMonitor {
   private _retrying = false;
 
   /**
-   * Wait for the browser to emit the CDP WebSocket URL on stderr,
-   * then connect and enable target discovery.
-   *
-   * If the WebSocket drops immediately (e.g. because the spawned browser
-   * process delegated to an already-running instance and exited), we
-   * retry up to MAX_RETRIES times by re-reading DevToolsActivePort.
+   * Wait for the browser to emit the CDP WebSocket URL on stderr, then
+   * connect and enable target discovery. If the WebSocket drops immediately
+   * we retry up to MAX_RETRIES by re-reading DevToolsActivePort.
    */
   async connect(
     browserProcess: ChildProcess,

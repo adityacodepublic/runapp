@@ -10,9 +10,7 @@ import { ProcessManager } from "./lib/process-manager.js";
 import type { PortCheck as _PortCheck } from "./lib/process-manager.js";
 import { SingleInstanceGuard } from "./lib/single-instance.js";
 
-// ---------------------------------------------------------------------------
 // Public types — re-exported so callers get them from the main entry point
-// ---------------------------------------------------------------------------
 
 export type { BrowserInfo } from "./lib/browser-detector.js";
 export { detectBrowsers, findBrowser } from "./lib/browser-detector.js";
@@ -24,7 +22,6 @@ export { detectBrowsers, findBrowser } from "./lib/browser-detector.js";
  */
 export type { PortCheck } from "./lib/process-manager.js";
 
-// Alias for use within this file — avoids re-importing under a different name.
 type PortCheck = _PortCheck;
 
 /**
@@ -111,9 +108,7 @@ export interface LaunchAppOptions {
   onError?: (error: Error) => void;
 }
 
-// ---------------------------------------------------------------------------
 // Internal helpers
-// ---------------------------------------------------------------------------
 
 /**
  * Remove stale Chrome/Chromium lock files from the profile directory.
@@ -124,7 +119,7 @@ function cleanStaleLocks(profileDir: string): void {
     try {
       fs.unlinkSync(lockPath);
     } catch {
-      // File doesn't exist or can't be removed — either is fine
+      // Ignore failures — file missing or cannot be removed.
     }
   }
 }
@@ -190,9 +185,7 @@ function buildBrowserArgs(
   return args;
 }
 
-// ---------------------------------------------------------------------------
 // Main export
-// ---------------------------------------------------------------------------
 
 export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const {
@@ -211,8 +204,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     onError,
   } = options;
 
-  // --create-app: create a platform-native shortcut and exit immediately,
-  // without launching any services or the browser.
+  // `--create-app`: create a platform shortcut and exit without launching.
   if (process.argv.includes("--create-app")) {
     const { createShortcut } = await import("./lib/shortcut.js");
     const scriptPath = path.resolve(process.argv[1]);
@@ -261,10 +253,8 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
       `${name} is already running. Opening app window and exiting...`,
     );
 
-    // Spawn Chromium with the same --user-data-dir so its singleton logic
-    // signals the already-running browser instance to open a new app window.
-    // The spawned process will exit immediately (code 0) after handing off
-    // to the existing instance — that's expected, not an error.
+    // Spawn Chromium with the same --user-data-dir so the running instance
+    // opens a new app window. The spawned process is expected to exit 0.
     try {
       const focusArgs = [...args, `--user-data-dir=${profileDir}`];
       const proc = spawn(resolvedExecutable!, focusArgs, {
@@ -309,16 +299,15 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
           process.kill(-browserProcess.pid, "SIGTERM");
         }
       } catch {
-        // Process may already be dead
+        // Ignore — process may already be dead.
       }
     }
 
     await processManager.stopAll();
     singleInstance.release();
 
-    // Small delay so any in-flight notification process (e.g. ntfytoast.exe)
-    // has time to fully launch before this process exits and tears down its
-    // Windows job object.
+    // Short delay to allow any in-flight notification process to start
+    // before this process exits and tears down its Windows job object.
     await new Promise<void>((r) => setTimeout(r, 500));
 
     process.exit(0);

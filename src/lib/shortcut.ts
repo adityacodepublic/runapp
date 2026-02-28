@@ -54,9 +54,8 @@ export async function createShortcut(
   const scriptDir = path.dirname(scriptPath);
 
   if (process.platform === "win32") {
-    // UNC WSL path: \\wsl.localhost\Ubuntu\home\... or \\wsl$\Ubuntu\...
-    // The project lives on the WSL filesystem — its node_modules are Linux
-    // binaries that Windows node.exe cannot execute.
+    // UNC WSL path: \\wsl.localhost\\... or \\wsl$\\... — script is on WSL FS.
+    // Windows node.exe cannot execute Linux binaries from WSL.
     if (/^\\\\wsl[.$\\]/i.test(scriptPath)) {
       const linuxPath = scriptPath
         .replace(/^\\\\wsl\.localhost\\[^\\]+/i, "")
@@ -69,8 +68,7 @@ export async function createShortcut(
           `  node "${linuxPath}" --create-app`,
       );
     }
-    // Linux-style absolute path on Windows (e.g. /home/... or /mnt/...).
-    // This is always a WSL path — Windows-native paths never start with "/".
+    // Linux-style absolute path on Windows (e.g. /home or /mnt) indicates WSL.
     if (scriptPath.startsWith("/")) {
       throw new Error(
         `Script path "${scriptPath}" is not a valid Windows path.\n` +
@@ -81,8 +79,7 @@ export async function createShortcut(
     return createWindowsShortcut(name, scriptPath, scriptDir, icon, runtime);
   }
   if (isWSL()) {
-    // Script on the Windows filesystem (/mnt/d/...) — its node_modules are
-    // Windows binaries. The shortcut must use Windows-native Node.js.
+    // Script on the Windows filesystem (/mnt/d/...): node_modules are Windows binaries.
     if (/^\/mnt\/[a-zA-Z]\//.test(scriptPath)) {
       const winPath = toWindowsPath(scriptPath);
       throw new Error(
@@ -92,7 +89,7 @@ export async function createShortcut(
           `  node "${winPath}" --create-app`,
       );
     }
-    // WSL filesystem (/home/..., /root/..., etc.) — use .sh launcher.
+    // WSL filesystem: create a .sh launcher.
     return createWSLShortcut(name, scriptPath, scriptDir, icon, runtime);
   }
   if (process.platform === "darwin") {
@@ -382,14 +379,14 @@ function convertIcoToIcns(icoPath: string, icnsPath: string): boolean {
     });
 
     return true;
-  } finally {
-    // Clean up temp files
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort cleanup
+    } finally {
+      // Clean up temp files
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors
+      }
     }
-  }
 }
 
 /** Escape special XML characters in attribute/element values. */

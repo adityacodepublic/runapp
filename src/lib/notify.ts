@@ -9,16 +9,12 @@ import {
 } from "./wsl.js";
 
 /**
- * Build the PowerShell script content for a Windows Runtime toast.
- * Uses .Item() instead of [] to avoid PowerShell live-collection
- * enumeration bug when AppendChild mutates the node list.
+ * Build the PowerShell script for a Windows Runtime toast.
+ * Use .Item() to avoid a PowerShell live-collection enumeration bug.
  */
 function buildWindowsToastScript(title: string, message: string): string {
-  // Use the Windows PowerShell AppId — it is present on every Windows 10+
-  // machine, shows "Windows PowerShell" as the notification header, and is
-  // the actual process executing this script.
-  // Avoid Windows.SystemToast.Default (shows a generic/empty header) and
-  // app-specific AppIds like Terminal's AUMID (requires that app installed).
+  // Use the Windows PowerShell AppId so the toast shows "Windows PowerShell".
+  // Avoid generic/default AppIds or app-specific AUMIDs.
   const appId = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
   return [
     `[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null`,
@@ -33,26 +29,18 @@ function buildWindowsToastScript(title: string, message: string): string {
 }
 
 /**
- * Show a best-effort native OS notification. Errors are silently swallowed
- * so a notification failure never affects the main process.
+ * Show a best-effort native OS notification. Failures are ignored so this
+ * never affects the main process.
  *
- * Platform support:
- *   Windows 10+   — PowerShell Windows Runtime toast (synchronous)
- *   WSL           — Same as Windows (calls powershell.exe on the Windows side)
- *   macOS         — osascript display notification
- *   Linux         — notify-send (requires libnotify, available on most desktops)
+ * Platform notes:
+ *  - Windows/WSL: synchronous PowerShell toast (spawnSync) — required so the
+ *    parent process can exit safely.
+ *  - macOS: use `osascript`.
+ *  - Linux: use `notify-send`.
  *
- * On Windows / WSL the call is synchronous (spawnSync) because the parent
- * process may call process.exit() shortly after. A fire-and-forget spawn
- * would be killed by the Windows job object teardown before PowerShell has
- * time to hand off the toast to the notification system.
- *
- * The PowerShell script is written to a temp .ps1 file and executed with
- * -File to avoid shell escaping issues (especially on WSL where bash would
- * strip $ signs from inline -Command strings).
- *
- * On macOS / Linux the call is fire-and-forget (spawn + unref) since those
- * platforms don't have the job object problem.
+ * The Windows PowerShell script is written to a temp .ps1 and run with
+ * `-File` to avoid shell escaping issues (WSL/bash can strip `$` in inline
+ * commands).
  */
 export function showNotification(title: string, message: string): void {
   const t = sanitize(title);
@@ -64,16 +52,14 @@ export function showNotification(title: string, message: string): void {
       // powershell.exe can read it from both native Windows and WSL.
       const tmpDir = getWindowsTempDir();
       const ps1Path = path.join(tmpDir, "app-launcher-notify.ps1");
-      // Prepend UTF-8 BOM (\uFEFF) so PowerShell reads the file as UTF-8
-      // rather than the system ANSI codepage (Windows-1252), which would
-      // corrupt non-ASCII characters like em dashes.
+      // Prepend UTF-8 BOM so PowerShell reads the file as UTF-8 (avoids
+      // ANSI/codepage corruption of non-ASCII characters).
       const script = "\uFEFF" + buildWindowsToastScript(t, m);
       fs.writeFileSync(ps1Path, script, "utf8");
 
       const ps1WinPath = toWindowsPath(ps1Path);
 
-      // Synchronous — must complete before the caller exits, otherwise
-      // Windows tears down the job object and kills PowerShell mid-flight.
+      // Synchronous: must finish before caller exits or Windows may kill it.
       spawnSync(
         "powershell.exe",
         ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1WinPath],
@@ -86,8 +72,7 @@ export function showNotification(title: string, message: string): void {
         { detached: true, stdio: "ignore", windowsHide: true },
       );
       proc.on("error", () => {
-        // Silently ignore ENOENT — osascript may not be available.
-        // Notification is best-effort and must never crash the app.
+        // Ignore ENOENT (osascript might not be installed).
       });
       proc.unref();
     } else {
@@ -98,12 +83,11 @@ export function showNotification(title: string, message: string): void {
         windowsHide: true,
       });
       proc.on("error", () => {
-        // Silently ignore ENOENT — notify-send may not be installed.
-        // Notification is best-effort and must never crash the app.
+        // Ignore ENOENT (notify-send might not be installed).
       });
       proc.unref();
     }
   } catch {
-    // Silently ignore — notification is best-effort
+    // Ignore errors — notification is best-effort.
   }
 }
