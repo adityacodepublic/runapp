@@ -1,0 +1,458 @@
+/**
+ * Cross-platform shortcut creator. Creates a native launchable shortcut
+ * for a Node.js/Bun script file — no terminal window appears on launch.
+ *
+ * Platform implementations:
+ *   Windows  — .lnk (via PowerShell COM) + .vbs (WScript.Shell.Run hidden)
+ *   WSL      — .sh launcher (PATH-prepend + exec) + .vbs (wsl.exe -e) + .lnk
+ *   macOS    — .app bundle (shell script + Info.plist + optional .icns icon)
+ *   Linux    — .desktop file (freedesktop.org spec) + extracted .png icon
+ *
+ * Zero runtime dependencies.
+ */
+
+import { execSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { extractLargestPng } from "./ico-parser.js";
+import { isWSL, toWindowsPath, getWindowsTempDir } from "./wsl.js";
+
+// ---------------------------------------------------------------------------
+// Public interface
+// ---------------------------------------------------------------------------
+
+export interface CreateShortcutOptions {
+  /** Application name — used for the shortcut filename and display name. */
+  name: string;
+  /** Absolute path to the .js script file the shortcut should run. */
+  scriptPath: string;
+  /** Absolute path to a .ico icon file (optional). */
+  icon?: string;
+  /**
+   * Absolute path to the runtime executable (node, bun, etc.).
+   * Defaults to `process.execPath`.
+   */
+  runtime?: string;
+}
+
+/**
+ * Create a platform-native shortcut for the given script.
+ * The shortcut is placed in the same directory as `scriptPath`.
+ *
+ * @returns The absolute path to the created shortcut.
+ */
+export async function createShortcut(
+  options: CreateShortcutOptions,
+): Promise<string> {
+  const {
+    name,
+    scriptPath,
+    icon,
+    runtime = process.execPath,
+  } = options;
+
+  const scriptDir = path.dirname(scriptPath);
+
+  if (process.platform === "win32") {
+    // UNC WSL path: \\wsl.localhost\Ubuntu\home\... or \\wsl$\Ubuntu\...
+    // The project lives on the WSL filesystem — its node_modules are Linux
+    // binaries that Windows node.exe cannot execute.
+    if (/^\\\\wsl[.$\\]/i.test(scriptPath)) {
+      const linuxPath = scriptPath
+        .replace(/^\\\\wsl\.localhost\\[^\\]+/i, "")
+        .replace(/^\\\\wsl\$\\[^\\]+/i, "")
+        .replace(/\\/g, "/");
+      throw new Error(
+        `Cannot create a Windows shortcut for a script on the WSL filesystem.\n` +
+          `The project uses Linux binaries and must be launched from WSL.\n\n` +
+          `Run from WSL instead:\n` +
+          `  node "${linuxPath}" --create-app`,
+      );
+    }
+    // Linux-style absolute path on Windows (e.g. /home/... or /mnt/...).
+    // This is always a WSL path — Windows-native paths never start with "/".
+    if (scriptPath.startsWith("/")) {
+      throw new Error(
+        `Script path "${scriptPath}" is not a valid Windows path.\n` +
+          `This looks like a WSL path. Run from WSL instead:\n` +
+          `  node "${scriptPath}" --create-app`,
+      );
+    }
+    return createWindowsShortcut(name, scriptPath, scriptDir, icon, runtime);
+  }
+  if (isWSL()) {
+    // Script on the Windows filesystem (/mnt/d/...) — its node_modules are
+    // Windows binaries. The shortcut must use Windows-native Node.js.
+    if (/^\/mnt\/[a-zA-Z]\//.test(scriptPath)) {
+      const winPath = toWindowsPath(scriptPath);
+      throw new Error(
+        `Cannot create a WSL shortcut for a script on the Windows filesystem.\n` +
+          `The project uses Windows binaries and must be launched from PowerShell.\n\n` +
+          `Run from Windows PowerShell instead:\n` +
+          `  node "${winPath}" --create-app`,
+      );
+    }
+    // WSL filesystem (/home/..., /root/..., etc.) — use .sh launcher.
+    return createWSLShortcut(name, scriptPath, scriptDir, icon, runtime);
+  }
+  if (process.platform === "darwin") {
+    return createMacOSShortcut(name, scriptPath, scriptDir, icon, runtime);
+  }
+  return createLinuxShortcut(name, scriptPath, scriptDir, icon, runtime);
+}
+
+// ---------------------------------------------------------------------------
+// Windows (.lnk + .vbs)
+// ---------------------------------------------------------------------------
+
+/**
+ * Escape a path for embedding inside VBScript double-quoted strings.
+ * VBScript uses `""` to represent a literal `"` inside a string.
+ */
+function vbsQuote(s: string): string {
+  return s.replace(/"/g, '""');
+}
+
+/**
+ * Resolve an icon path to a Windows-native path, handling the case where
+ * the consumer passes a Windows-style path (e.g. `D:\...\icon.ico`) from
+ * WSL. `path.resolve()` on Linux would mangle such a path by prepending
+ * the cwd, so we detect the Windows format and return it as-is.
+ */
+function resolveWindowsIconPath(iconPath: string): string {
+  // Already a Windows absolute path (e.g. D:\... or C:\...)
+  if (/^[A-Za-z]:[/\\]/.test(iconPath)) {
+    return iconPath;
+  }
+  // WSL/Linux path — resolve and convert
+  return toWindowsPath(path.resolve(iconPath));
+}
+
+/**
+ * Escape a path for embedding inside PowerShell single-quoted strings.
+ * PowerShell uses `''` to represent a literal `'` inside a single-quoted string.
+ */
+function psQuote(s: string): string {
+  return s.replace(/'/g, "''");
+}
+
+function createWindowsShortcut(
+  name: string,
+  scriptPath: string,
+  scriptDir: string,
+  icon: string | undefined,
+  runtime: string,
+): string {
+  // 1. Create the .vbs launcher (hides the console window)
+  const vbsPath = path.join(scriptDir, `${name}.vbs`);
+  const vbsContent = `CreateObject("WScript.Shell").Run """${vbsQuote(runtime)}"" ""${vbsQuote(scriptPath)}""", 0, False`;
+  fs.writeFileSync(vbsPath, vbsContent, "utf8");
+
+  // 2. Create the .lnk shortcut via PowerShell COM
+  const lnkPath = path.join(scriptDir, `${name}.lnk`);
+  const psLines = [
+    `$ws = New-Object -ComObject WScript.Shell`,
+    `$s = $ws.CreateShortcut('${psQuote(lnkPath)}')`,
+    `$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'`,
+    `$s.Arguments = '""${psQuote(vbsPath)}""'`,
+    `$s.WorkingDirectory = '${psQuote(scriptDir)}'`,
+    `$s.Description = '${psQuote(name)}'`,
+  ];
+
+  if (icon) {
+    psLines.push(`$s.IconLocation = '${psQuote(path.resolve(icon))}, 0'`);
+  }
+
+  psLines.push(`$s.Save()`);
+
+  spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psLines.join("; ")],
+    { windowsHide: true, timeout: 15000 },
+  );
+
+  return lnkPath;
+}
+
+// ---------------------------------------------------------------------------
+// WSL (creates .sh launcher + Windows .lnk + .vbs)
+//
+// Strategy: write a small .sh launcher next to the script at creation time.
+// The .sh prepends dirname(runtime) to PATH and exec's the runtime directly.
+// The .vbs calls "wsl.exe -e <name>.sh" — no shell init, no plugin loading,
+// no lazy-loading issues with nvm/fnm/volta/zinit/oh-my-zsh/etc.
+//
+// Why PATH prepend instead of just exec'ing the absolute runtime?
+//   Child processes spawned by the script (e.g. "pnpm dev" → next, vite, etc.)
+//   need node, pnpm, npx etc. on PATH. dirname(runtime) contains all of them
+//   for any version manager (nvm, fnm, volta) — captured at creation time.
+//
+// Files created (all in scriptDir):
+//   <name>.sh   — bash launcher: export PATH + cd + exec
+//   <name>.vbs  — hidden-window bridge: wscript.exe → wsl.exe -e <name>.sh
+//   <name>.lnk  — Windows shortcut → wscript.exe "<name>.vbs"
+// ---------------------------------------------------------------------------
+
+function createWSLShortcut(
+  name: string,
+  scriptPath: string,
+  scriptDir: string,
+  icon: string | undefined,
+  runtime: string,
+): string {
+  const runtimeBinDir = path.dirname(runtime);
+
+  // 1. Write the .sh launcher
+  const shPath = path.join(scriptDir, `${name}.sh`);
+  const shContent = [
+    `#!/bin/bash`,
+    `export PATH="${runtimeBinDir}:$PATH"`,
+    `cd "${scriptDir}"`,
+    `exec "${runtime}" "${scriptPath}"`,
+  ].join("\n");
+  fs.writeFileSync(shPath, shContent, { encoding: "utf8", mode: 0o755 });
+
+  // 2. Write the .vbs launcher (hidden console window)
+  //    wsl.exe -e runs the .sh directly — no shell init needed.
+  const vbsPath = path.join(scriptDir, `${name}.vbs`);
+  const winVbsPath = toWindowsPath(vbsPath);
+  const vbsContent =
+    `CreateObject("WScript.Shell").Run "wsl.exe -e ""${vbsQuote(shPath)}""", 0, False`;
+  fs.writeFileSync(vbsPath, vbsContent, "utf8");
+
+  // 3. Write the .lnk via a temp .ps1 file (avoids bash $ escaping)
+  const lnkPath = path.join(scriptDir, `${name}.lnk`);
+  const winLnkPath = toWindowsPath(lnkPath);
+  const winScriptDir = toWindowsPath(scriptDir);
+
+  const psLines = [
+    `$ws = New-Object -ComObject WScript.Shell`,
+    `$s = $ws.CreateShortcut('${psQuote(winLnkPath)}')`,
+    `$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'`,
+    `$s.Arguments = '""${psQuote(winVbsPath)}""'`,
+    `$s.WorkingDirectory = '${psQuote(winScriptDir)}'`,
+    `$s.Description = '${psQuote(name)}'`,
+  ];
+
+  if (icon) {
+    const winIcon = resolveWindowsIconPath(icon);
+    psLines.push(`$s.IconLocation = '${psQuote(winIcon)}, 0'`);
+  }
+
+  psLines.push(`$s.Save()`);
+
+  const tmpDir = getWindowsTempDir();
+  const ps1Path = path.join(tmpDir, "app-launcher-shortcut.ps1");
+  fs.writeFileSync(ps1Path, psLines.join("\n"), "utf8");
+  const winPs1Path = toWindowsPath(ps1Path);
+
+  spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", winPs1Path],
+    { windowsHide: true, timeout: 15000 },
+  );
+
+  return lnkPath;
+}
+
+// ---------------------------------------------------------------------------
+// macOS (.app bundle)
+// ---------------------------------------------------------------------------
+
+function createMacOSShortcut(
+  name: string,
+  scriptPath: string,
+  scriptDir: string,
+  icon: string | undefined,
+  runtime: string,
+): string {
+  const appPath = path.join(scriptDir, `${name}.app`);
+  const contentsDir = path.join(appPath, "Contents");
+  const macosDir = path.join(contentsDir, "MacOS");
+  const resourcesDir = path.join(contentsDir, "Resources");
+
+  // Create directory structure
+  fs.mkdirSync(macosDir, { recursive: true });
+  fs.mkdirSync(resourcesDir, { recursive: true });
+
+  // Launcher shell script — executed directly by Finder (no Terminal.app)
+  const launcherPath = path.join(macosDir, name);
+  const launcherContent = [
+    `#!/bin/bash`,
+    `exec "${runtime}" "${scriptPath}"`,
+  ].join("\n");
+  fs.writeFileSync(launcherPath, launcherContent, { mode: 0o755 });
+
+  // Convert icon if provided
+  let hasIcon = false;
+  if (icon && fs.existsSync(icon)) {
+    try {
+      hasIcon = convertIcoToIcns(icon, path.join(resourcesDir, "app.icns"));
+    } catch {
+      // Icon conversion failed — skip icon, use default
+    }
+  }
+
+  // Info.plist
+  const sanitizedBundleId = name
+    .replace(/[^a-zA-Z0-9.-]/g, "-")
+    .toLowerCase();
+  const plist = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"`,
+    `  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">`,
+    `<plist version="1.0">`,
+    `<dict>`,
+    `    <key>CFBundlePackageType</key>`,
+    `    <string>APPL</string>`,
+    `    <key>CFBundleExecutable</key>`,
+    `    <string>${escapeXml(name)}</string>`,
+    `    <key>CFBundleName</key>`,
+    `    <string>${escapeXml(name)}</string>`,
+    `    <key>CFBundleIdentifier</key>`,
+    `    <string>com.app-launcher.${escapeXml(sanitizedBundleId)}</string>`,
+    `    <key>CFBundleVersion</key>`,
+    `    <string>1.0</string>`,
+    `    <key>LSUIElement</key>`,
+    `    <true/>`,
+    ...(hasIcon
+      ? [
+          `    <key>CFBundleIconFile</key>`,
+          `    <string>app.icns</string>`,
+        ]
+      : []),
+    `</dict>`,
+    `</plist>`,
+  ].join("\n");
+  fs.writeFileSync(path.join(contentsDir, "Info.plist"), plist, "utf8");
+
+  // PkgInfo (optional but conventional)
+  fs.writeFileSync(path.join(contentsDir, "PkgInfo"), "APPL????", "utf8");
+
+  return appPath;
+}
+
+/**
+ * Convert a .ico file to .icns using the pure-JS ICO parser + native macOS
+ * tools (sips + iconutil). Returns true if the conversion succeeded.
+ */
+function convertIcoToIcns(icoPath: string, icnsPath: string): boolean {
+  const icoBuffer = fs.readFileSync(icoPath);
+  const png = extractLargestPng(icoBuffer);
+  if (!png) {
+    console.warn(
+      "Icon has no embedded PNG frames (BMP-only ICO). Skipping icon on macOS.",
+    );
+    return false;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join("/tmp", "app-launcher-icon-"));
+  const tmpPng = path.join(tmpDir, "icon.png");
+  const iconsetDir = path.join(tmpDir, "app.iconset");
+
+  try {
+    fs.writeFileSync(tmpPng, png);
+    fs.mkdirSync(iconsetDir);
+
+    // Generate all required iconset sizes using sips
+    const sizes: Array<[number, string]> = [
+      [16, "icon_16x16.png"],
+      [32, "icon_16x16@2x.png"],
+      [32, "icon_32x32.png"],
+      [64, "icon_32x32@2x.png"],
+      [128, "icon_128x128.png"],
+      [256, "icon_128x128@2x.png"],
+      [256, "icon_256x256.png"],
+      [512, "icon_256x256@2x.png"],
+      [512, "icon_512x512.png"],
+      [1024, "icon_512x512@2x.png"],
+    ];
+
+    for (const [size, filename] of sizes) {
+      execSync(
+        `sips -z ${size} ${size} "${tmpPng}" --out "${path.join(iconsetDir, filename)}"`,
+        { stdio: "ignore", timeout: 10000 },
+      );
+    }
+
+    // Convert iconset to icns
+    execSync(`iconutil -c icns "${iconsetDir}" -o "${icnsPath}"`, {
+      stdio: "ignore",
+      timeout: 10000,
+    });
+
+    return true;
+  } finally {
+    // Clean up temp files
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+}
+
+/** Escape special XML characters in attribute/element values. */
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+// ---------------------------------------------------------------------------
+// Linux (.desktop file + extracted .png icon)
+// ---------------------------------------------------------------------------
+
+function createLinuxShortcut(
+  name: string,
+  scriptPath: string,
+  scriptDir: string,
+  icon: string | undefined,
+  runtime: string,
+): string {
+  // Extract PNG icon from .ico if provided
+  let iconPath = "";
+  if (icon && fs.existsSync(icon)) {
+    try {
+      const icoBuffer = fs.readFileSync(icon);
+      const png = extractLargestPng(icoBuffer);
+      if (png) {
+        // Dot-prefixed to stay hidden in file managers
+        iconPath = path.join(scriptDir, `.${name}-icon.png`);
+        fs.writeFileSync(iconPath, png);
+      } else {
+        console.warn(
+          "Icon has no embedded PNG frames (BMP-only ICO). Skipping icon on Linux.",
+        );
+      }
+    } catch {
+      // Icon extraction failed — skip icon
+    }
+  }
+
+  const desktopPath = path.join(scriptDir, `${name}.desktop`);
+  const lines = [
+    `[Desktop Entry]`,
+    `Version=1.1`,
+    `Type=Application`,
+    `Name=${name}`,
+    `Comment=Launch ${name}`,
+    `Exec="${runtime}" "${scriptPath}"`,
+    `Terminal=false`,
+    `Categories=Utility;`,
+  ];
+
+  if (iconPath) {
+    lines.push(`Icon=${iconPath}`);
+  }
+
+  fs.writeFileSync(desktopPath, lines.join("\n") + "\n", "utf8");
+
+  // Make the .desktop file executable (required by some DEs like GNOME)
+  fs.chmodSync(desktopPath, 0o755);
+
+  return desktopPath;
+}
