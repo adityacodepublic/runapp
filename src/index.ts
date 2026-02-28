@@ -313,6 +313,21 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     process.exit(0);
   }
 
+  process.on("unhandledRejection", (reason) => {
+    const err = reason instanceof Error ? reason : new Error(String(reason));
+    console.error("UnhandledRejection:", reason);
+    showNotification(name, `Unhandled promise rejection: ${err.message}`);
+    if (onError) onError(err);
+    void shutdown();
+  });
+
+  process.on("uncaughtException", (err) => {
+    console.error("UncaughtException:", err);
+    showNotification(name, `Uncaught exception: ${err.message}`);
+    if (onError) onError(err);
+    void shutdown();
+  });
+
   // Setup signal handlers
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

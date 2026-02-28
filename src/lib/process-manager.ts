@@ -236,6 +236,10 @@ export class ProcessManager {
       env: env ? { ...process.env, ...env } : process.env,
     });
 
+    child.once("error", (err) => {
+      console.error(`[${name}] spawn error:`, err);
+    });
+
     if (logPath) {
       const logStream = fs.createWriteStream(logPath, { flags: "a" });
       child.stdout?.pipe(logStream);
@@ -288,14 +292,18 @@ export class ProcessManager {
       const state = this.retryStates.get(config.name);
       if (state) state.activeChild = child;
 
-      child.once("exit", (code, signal) => {
+      const handleFailure = (
+        code: number | null,
+        signal: NodeJS.Signals | null,
+        error?: Error,
+      ): void => {
         if (this.stopping) return;
 
         const state = this.retryStates.get(config.name);
         if (!state) return;
 
         // Stale-child guard: if a newer child has already been spawned,
-        // this exit event is from an old process (late OS delivery) — ignore it.
+        // this event is from an old process (late OS delivery) — ignore it.
         if (state.activeChild !== child) return;
 
         // Re-entrancy guard — one restart chain at a time
@@ -313,10 +321,17 @@ export class ProcessManager {
         state.crashTimestamps.push(crashTime);
         const attempts = state.crashTimestamps.length;
 
-        console.error(
-          `[${config.name}] process exited (code=${code ?? "null"}, signal=${signal ?? "null"}). ` +
-            `Crash ${attempts}/${RETRY_MAX} in current window.`,
-        );
+        if (error) {
+          console.error(
+            `[${config.name}] process spawn error (${error.message}). ` +
+              `Crash ${attempts}/${RETRY_MAX} in current window.`,
+          );
+        } else {
+          console.error(
+            `[${config.name}] process exited (code=${code ?? "null"}, signal=${signal ?? "null"}). ` +
+              `Crash ${attempts}/${RETRY_MAX} in current window.`,
+          );
+        }
 
         if (attempts >= RETRY_MAX) {
           onExhausted(config.name);
@@ -327,61 +342,75 @@ export class ProcessManager {
         console.log(`[${config.name}] Restarting in ${RETRY_BACKOFF_MS}ms...`);
 
         setTimeout(() => {
-           // Execute async restart logic and log any unexpected errors.
+          // Execute async restart logic and log any unexpected errors.
           (async () => {
-          if (this.stopping) {
-            state.retrying = false;
-            return;
-          }
+            if (this.stopping) {
+              state.retrying = false;
+              return;
+            }
 
-          // Bug 2 fix: wait for port to be released before spawning replacement.
-          if (config.portCheck) {
-            await this.waitForPortFree(config.portCheck.url, 10_000);
-          }
+            // Bug 2 fix: wait for port to be released before spawning replacement.
+            if (config.portCheck) {
+              await this.waitForPortFree(config.portCheck.url, 10_000);
+            }
 
-          if (this.stopping) {
-            state.retrying = false;
-            return;
-          }
+            if (this.stopping) {
+              state.retrying = false;
+              return;
+            }
 
-          // Remove the stale entry from the managed list before re-spawning
-          this.processes = this.processes.filter((p) => p.process !== child);
+            // Remove the stale entry from the managed list before re-spawning
+            this.processes = this.processes.filter((p) => p.process !== child);
 
-          const newChild = this.start(config);
-          // activeChild is also updated inside attach(), but set it here first
-          // so there is zero gap between spawn and the stale-child guard activating.
-          state.activeChild = newChild;
-          attach(newChild);
+            const newChild = this.start(config);
+            // activeChild is also updated inside attach(), but set it here first
+            // so there is zero gap between spawn and the stale-child guard activating.
+            state.activeChild = newChild;
+            attach(newChild);
 
-          // Hold the re-entrancy guard for a short settle period after spawn so
-          // that a near-instant crash of the new child doesn't race back through
-          // the exit handler before this restart chain is fully complete.
-          setTimeout(() => {
-            state.retrying = false;
-          }, RETRY_BACKOFF_MS);
+            // Hold the re-entrancy guard for a short settle period after spawn so
+            // that a near-instant crash of the new child doesn't race back through
+            // the exit handler before this restart chain is fully complete.
+            setTimeout(() => {
+              state.retrying = false;
+            }, RETRY_BACKOFF_MS);
 
-          // If there is a portCheck, wait for the port to become ready in the
-          // background — purely informational, does not affect the retrying flag.
-          if (config.portCheck) {
-            const { url, timeout = 60_000 } = config.portCheck;
-            this.waitForPort(url, timeout)
-              .then((ready) => {
-                if (!ready && !this.stopping) {
+            // If there is a portCheck, wait for the port to become ready in the
+            // background — purely informational, does not affect the retrying flag.
+            if (config.portCheck) {
+              const { url, timeout = 60_000 } = config.portCheck;
+              this.waitForPort(url, timeout)
+                .then((ready) => {
+                  if (!ready && !this.stopping) {
+                    console.error(
+                      `[${config.name}] Port not ready after restart (${url}). ` +
+                        `Will retry if the process crashes again.`,
+                    );
+                  }
+                })
+                .catch((err: unknown) => {
                   console.error(
-                    `[${config.name}] Port not ready after restart (${url}). ` +
-                      `Will retry if the process crashes again.`,
+                    `[${config.name}] waitForPort error after restart:`,
+                    err,
                   );
-                }
-              })
-              .catch((err: unknown) => {
-                console.error(`[${config.name}] waitForPort error after restart:`, err);
-              });
-          }
+                });
+            }
           })().catch((err: unknown) => {
-            console.error(`[${config.name}] Unexpected error during restart:`, err);
+            console.error(
+              `[${config.name}] Unexpected error during restart:`,
+              err,
+            );
             state.retrying = false;
           });
         }, RETRY_BACKOFF_MS);
+      };
+
+      child.once("exit", (code, signal) => {
+        handleFailure(code, signal);
+      });
+
+      child.once("error", (err) => {
+        handleFailure(null, null, err);
       });
     };
 
