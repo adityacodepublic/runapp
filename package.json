@@ -1,6 +1,6 @@
 {
-  "name": "app-launcher",
-  "version": "1.0.0",
+  "name": "runapp",
+  "version": "0.1.0",
   "description": "Launch applications with window monitoring, tray icon, and graceful shutdown",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

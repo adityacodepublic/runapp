@@ -1,17 +1,17 @@
-# app-launcher
+# runapp
 
 Launch applications with background services, automatic cleanup when the browser closes, and optional system tray icon (Windows).
 
 ## Install
 
 ```bash
-npm install app-launcher
+npm install runapp
 ```
 
 ## Quick Start
 
 ```javascript
-import { launchApp } from "app-launcher";
+import { launchApp } from "runapp";
 
 await launchApp({
   name: "MyApp",
@@ -106,7 +106,7 @@ await launchApp({
 `detectBrowsers()` is also exported for use by tooling (e.g. a CLI setup wizard):
 
 ```javascript
-import { detectBrowsers } from "app-launcher/lib/browser-detector.js";
+import { detectBrowsers } from "runapp/lib/browser-detector.js";
 
 const browsers = await detectBrowsers();
 // → [

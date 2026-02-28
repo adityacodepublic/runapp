@@ -51,7 +51,7 @@ export function showNotification(title: string, message: string): void {
       // Write script to a temp .ps1 file on the Windows filesystem so
       // powershell.exe can read it from both native Windows and WSL.
       const tmpDir = getWindowsTempDir();
-      const ps1Path = path.join(tmpDir, "app-launcher-notify.ps1");
+      const ps1Path = path.join(tmpDir, "runapp-notify.ps1");
       // Prepend UTF-8 BOM so PowerShell reads the file as UTF-8 (avoids
       // ANSI/codepage corruption of non-ASCII characters).
       const script = "\uFEFF" + buildWindowsToastScript(t, m);

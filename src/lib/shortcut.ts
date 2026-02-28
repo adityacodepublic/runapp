@@ -239,7 +239,7 @@ function createWSLShortcut(
   psLines.push(`$s.Save()`);
 
   const tmpDir = getWindowsTempDir();
-  const ps1Path = path.join(tmpDir, "app-launcher-shortcut.ps1");
+  const ps1Path = path.join(tmpDir, "runapp-shortcut.ps1");
   fs.writeFileSync(ps1Path, psLines.join("\n"), "utf8");
   const winPs1Path = toWindowsPath(ps1Path);
 
@@ -307,7 +307,7 @@ function createMacOSShortcut(
     `    <key>CFBundleName</key>`,
     `    <string>${escapeXml(name)}</string>`,
     `    <key>CFBundleIdentifier</key>`,
-    `    <string>com.app-launcher.${escapeXml(sanitizedBundleId)}</string>`,
+    `    <string>com.runapp.${escapeXml(sanitizedBundleId)}</string>`,
     `    <key>CFBundleVersion</key>`,
     `    <string>1.0</string>`,
     `    <key>LSUIElement</key>`,
@@ -343,7 +343,7 @@ function convertIcoToIcns(icoPath: string, icnsPath: string): boolean {
     return false;
   }
 
-  const tmpDir = fs.mkdtempSync(path.join("/tmp", "app-launcher-icon-"));
+  const tmpDir = fs.mkdtempSync(path.join("/tmp", "runapp-icon-"));
   const tmpPng = path.join(tmpDir, "icon.png");
   const iconsetDir = path.join(tmpDir, "app.iconset");
 

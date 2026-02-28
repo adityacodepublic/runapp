@@ -89,7 +89,7 @@ export interface LaunchAppOptions {
   args?: string[];
   /**
    * Custom browser profile directory.
-   * Defaults to `~/.app-launcher/browser-profiles/<sanitised-name>`.
+   * Defaults to `~/.runapp/browser-profiles/<sanitised-name>`.
    */
   profileDir?: string;
   /** Path to a `.ico` file used as the shortcut icon. */
@@ -236,7 +236,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const sanitizedName = name.replace(/[^a-zA-Z0-9-_]/g, "-").toLowerCase();
   const profileDir =
     customProfileDir ||
-    path.join(os.homedir(), ".app-launcher", "browser-profiles", sanitizedName);
+    path.join(os.homedir(), ".runapp", "browser-profiles", sanitizedName);
 
   // Initialize managers
   const processManager = new ProcessManager(logsDir);
