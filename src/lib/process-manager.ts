@@ -48,6 +48,16 @@ interface ManagedProcess {
   logPath: string | null;
 }
 
+interface RetryState {
+  config: ProcessConfig;
+  /** Epoch-ms timestamps of each crash within the current window. */
+  crashTimestamps: number[];
+}
+
+const RETRY_MAX = 10;
+const RETRY_WINDOW_MS = 60_000;
+const RETRY_BACKOFF_MS = 1_000;
+
 interface ExecResult {
   error: Error | null;
   stdout: string;
@@ -61,6 +71,9 @@ interface ExecResult {
 export class ProcessManager {
   private logsDir: string | undefined;
   private processes: ManagedProcess[] = [];
+  private retryStates = new Map<string, RetryState>();
+  /** Set to true during stopAll() so exit listeners skip retry logic. */
+  private stopping = false;
 
   constructor(logsDir?: string) {
     this.logsDir = logsDir;
@@ -229,7 +242,87 @@ export class ProcessManager {
     return child;
   }
 
+  /**
+   * Start a process and automatically restart it if it crashes.
+   *
+   * Retry policy:
+   *   - Up to RETRY_MAX (10) restarts within a RETRY_WINDOW_MS (60 s) sliding window.
+   *   - Each crash records a timestamp; entries older than the window are pruned before counting.
+   *   - When the limit is exhausted, `onExhausted(name)` is called and the process is left dead.
+   *   - No retry fires while stopAll() is in progress.
+   *   - If the config has a portCheck, the launcher waits for the port to become available
+   *     after each restart (same timeout as the initial startup).
+   */
+  startWithRetry(
+    config: ProcessConfig,
+    onExhausted: (name: string) => void,
+  ): ChildProcess {
+    // Initialise retry state for this process name (reset on every call so
+    // that a fresh startWithRetry after stopAll starts with a clean window).
+    this.retryStates.set(config.name, { config, crashTimestamps: [] });
+
+    const attach = (child: ChildProcess): void => {
+      child.once("exit", (code, signal) => {
+        if (this.stopping) return;
+
+        const state = this.retryStates.get(config.name);
+        if (!state) return;
+
+        const now = Date.now();
+        // Prune timestamps outside the sliding window
+        state.crashTimestamps = state.crashTimestamps.filter(
+          (t) => now - t < RETRY_WINDOW_MS,
+        );
+        state.crashTimestamps.push(now);
+
+        const attempts = state.crashTimestamps.length;
+        console.error(
+          `[${config.name}] process exited (code=${code ?? "null"}, signal=${signal ?? "null"}). ` +
+            `Crash ${attempts}/${RETRY_MAX} in the last ${RETRY_WINDOW_MS / 1000}s.`,
+        );
+
+        if (attempts >= RETRY_MAX) {
+          onExhausted(config.name);
+          return;
+        }
+
+        console.log(`[${config.name}] Restarting in ${RETRY_BACKOFF_MS}ms...`);
+
+        setTimeout(() => {
+          if (this.stopping) return;
+
+          // Remove the stale entry from the managed list before re-spawning
+          this.processes = this.processes.filter((p) => p.process !== child);
+
+          const newChild = this.start(config);
+          attach(newChild);
+
+          // If there is a portCheck, wait for the port in the background.
+          // We intentionally do NOT block here — a failure to reach the port
+          // is surfaced by the process exiting again, which re-enters this handler.
+          if (config.portCheck) {
+            const { url, timeout = 60_000 } = config.portCheck;
+            this.waitForPort(url, timeout).then((ready) => {
+              if (!ready && !this.stopping) {
+                console.error(
+                  `[${config.name}] Port not ready after restart (${url}). ` +
+                    `Will retry if the process crashes again.`,
+                );
+              }
+            });
+          }
+        }, RETRY_BACKOFF_MS);
+      });
+    };
+
+    const child = this.start(config);
+    attach(child);
+    return child;
+  }
+
   async stopAll(): Promise<void> {
+    this.stopping = true;
+
     // Phase 1: Graceful kill
     for (const { pid } of this.processes) {
       if (!pid) continue;

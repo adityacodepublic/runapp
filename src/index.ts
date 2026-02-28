@@ -222,6 +222,16 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     onError,
   } = options;
 
+  // --create-app: create a platform-native shortcut and exit immediately,
+  // without launching any services or the browser.
+  if (process.argv.includes("--create-app")) {
+    const { createShortcut } = await import("./lib/shortcut.js");
+    const scriptPath = path.resolve(process.argv[1]);
+    const result = await createShortcut({ name, scriptPath, icon });
+    console.log(`Shortcut created: ${result}`);
+    return;
+  }
+
   // Resolve browser executable — auto-detect if not provided
   let resolvedExecutable = executable;
   if (!resolvedExecutable) {
@@ -392,7 +402,11 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
         await processManager.freePort(Number.parseInt(port, 10));
       }
 
-      processManager.start(command);
+      processManager.startWithRetry(command, (deadName) => {
+        const msg = `${deadName} crashed 10 times in 60 s — leaving dead.`;
+        console.error(msg);
+        showNotification(name, msg);
+      });
 
       if (command.portCheck) {
         const ready = await processManager.waitForPort(
