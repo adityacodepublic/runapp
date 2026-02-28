@@ -8,7 +8,6 @@ import { findBrowser } from "./lib/browser-detector.js";
 import { showNotification } from "./lib/notify.js";
 import { ProcessManager } from "./lib/process-manager.js";
 import { SingleInstanceGuard } from "./lib/single-instance.js";
-import { TrayManager } from "./lib/tray-manager.js";
 
 // ---------------------------------------------------------------------------
 // Public types — re-exported so callers get them from the main entry point
@@ -70,7 +69,7 @@ export type CommandConfig =
  * Options for `launchApp`.
  */
 export interface LaunchAppOptions {
-  /** Application name — used in log messages and as the tray tooltip. */
+  /** Application name — used in log messages and the shortcut filename. */
   name: string;
   /**
    * Named mutex used to enforce single-instance behaviour.
@@ -96,7 +95,7 @@ export interface LaunchAppOptions {
    * Defaults to `~/.kaneo/browser-profiles/<sanitised-name>`.
    */
   profileDir?: string;
-  /** Path to a `.ico` file for the Windows system-tray icon. */
+  /** Path to a `.ico` file used as the shortcut icon. */
   icon?: string;
   /** Background services to start before the browser is opened. */
   commands?: CommandConfig[];
@@ -253,7 +252,6 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const cdpMonitor = new CDPMonitor();
   const singleInstance = new SingleInstanceGuard(actualMutexName);
 
-  let trayManager: TrayManager | null = null;
   let browserProcess: ChildProcess | null = null;
   let isShuttingDown = false;
 
@@ -314,7 +312,6 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
       }
     }
 
-    if (trayManager) trayManager.hide();
     await processManager.stopAll();
     singleInstance.release();
 
@@ -432,15 +429,6 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
       }
       await shutdown();
     });
-
-    if (icon) {
-      trayManager = new TrayManager({
-        name,
-        icon,
-        onClick: shutdown,
-      });
-      trayManager.show();
-    }
 
     if (onReady) {
       onReady();
