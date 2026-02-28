@@ -14,6 +14,12 @@ import {
  * enumeration bug when AppendChild mutates the node list.
  */
 function buildWindowsToastScript(title: string, message: string): string {
+  // Use the Windows PowerShell AppId — it is present on every Windows 10+
+  // machine, shows "Windows PowerShell" as the notification header, and is
+  // the actual process executing this script.
+  // Avoid Windows.SystemToast.Default (shows a generic/empty header) and
+  // app-specific AppIds like Terminal's AUMID (requires that app installed).
+  const appId = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
   return [
     `[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null`,
     `$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent(1)`,
@@ -22,7 +28,7 @@ function buildWindowsToastScript(title: string, message: string): string {
     `$t.AppendChild($xml.CreateTextNode('${title}')) | Out-Null`,
     `$b.AppendChild($xml.CreateTextNode('${message}')) | Out-Null`,
     `$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)`,
-    `[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Windows.SystemToast.Default').Show($toast)`,
+    `[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('${appId}').Show($toast)`,
   ].join("\n");
 }
 
@@ -79,16 +85,22 @@ export function showNotification(title: string, message: string): void {
         ["-e", `display notification "${m}" with title "${t}"`],
         { detached: true, stdio: "ignore", windowsHide: true },
       );
-      proc.on("error", () => {});
+      proc.on("error", () => {
+        // Silently ignore ENOENT — osascript may not be available.
+        // Notification is best-effort and must never crash the app.
+      });
       proc.unref();
     } else {
       // Linux and other Unix-like systems
-      const proc = spawn("notify-send", ["-a", "App Launcher", t, m], {
+      const proc = spawn("notify-send", ["-a", t, t, m], {
         detached: true,
         stdio: "ignore",
         windowsHide: true,
       });
-      proc.on("error", () => {});
+      proc.on("error", () => {
+        // Silently ignore ENOENT — notify-send may not be installed.
+        // Notification is best-effort and must never crash the app.
+      });
       proc.unref();
     }
   } catch {

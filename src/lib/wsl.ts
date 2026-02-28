@@ -21,6 +21,10 @@ export function isWSL(): boolean {
   if (_isWSL === undefined) {
     if (process.platform !== "linux") {
       _isWSL = false;
+    } else if (os.release().toLowerCase().includes("microsoft")) {
+      // Kernel release string contains "microsoft" on WSL 1 and WSL 2.
+      // Faster than reading /proc/version since it's already in memory.
+      _isWSL = true;
     } else {
       try {
         const version = fs.readFileSync("/proc/version", "utf8");

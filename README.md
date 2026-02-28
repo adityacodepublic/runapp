@@ -47,7 +47,7 @@ await launchApp({
 | `args` | array | | Arguments to pass to browser |
 | `profileDir` | string | | Custom browser profile directory |
 | `icon` | string | | Path to `.ico` file for tray (Windows only) |
-| `commands` | array | ✓ | Background services to start |
+| `commands` | array | | Background services to start |
 | `logsDir` | string | | Log directory (omit to disable logging) |
 | `debug` | boolean | | Log process tree (default: `false`) |
 

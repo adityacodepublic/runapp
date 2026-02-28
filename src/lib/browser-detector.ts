@@ -99,9 +99,9 @@ function runPowerShell(command: string): string {
 // ---------------------------------------------------------------------------
 
 interface WindowsFolders {
-  localAppData: string | null | undefined;
-  programFiles: string | null | undefined;
-  programFilesX86: string | null | undefined;
+  localAppData: string | undefined;
+  programFiles: string | undefined;
+  programFilesX86: string | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -130,9 +130,9 @@ function getWindowsFolders(): WindowsFolders {
     );
     const [psLocal, psPF, psPF86] = out.split("|");
     return {
-      localAppData: fromEnv.localAppData || psLocal || null,
-      programFiles: fromEnv.programFiles || psPF || null,
-      programFilesX86: fromEnv.programFilesX86 || psPF86 || null,
+      localAppData: fromEnv.localAppData || psLocal || undefined,
+      programFiles: fromEnv.programFiles || psPF || undefined,
+      programFilesX86: fromEnv.programFilesX86 || psPF86 || undefined,
     };
   } catch {
     return fromEnv;

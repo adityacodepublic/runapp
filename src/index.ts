@@ -1,4 +1,4 @@
-import { exec, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,6 +7,7 @@ import { CDPMonitor } from "./lib/cdp-monitor.js";
 import { findBrowser } from "./lib/browser-detector.js";
 import { showNotification } from "./lib/notify.js";
 import { ProcessManager } from "./lib/process-manager.js";
+import type { PortCheck as _PortCheck } from "./lib/process-manager.js";
 import { SingleInstanceGuard } from "./lib/single-instance.js";
 
 // ---------------------------------------------------------------------------
@@ -19,13 +20,12 @@ export { detectBrowsers, findBrowser } from "./lib/browser-detector.js";
 /**
  * Port-readiness check. The launcher waits for the URL to be reachable
  * before starting the next command or opening the browser.
+ * Re-exported from process-manager so there is a single source of truth.
  */
-export interface PortCheck {
-  /** Full URL whose port is polled — e.g. `"http://localhost:3000"`. */
-  url: string;
-  /** How long to wait in milliseconds before timing out (default: 60 000). */
-  timeout?: number;
-}
+export type { PortCheck } from "./lib/process-manager.js";
+
+// Alias for use within this file — avoids re-importing under a different name.
+type PortCheck = _PortCheck;
 
 /**
  * A background service to start before the browser is opened.
@@ -92,7 +92,7 @@ export interface LaunchAppOptions {
   args?: string[];
   /**
    * Custom browser profile directory.
-   * Defaults to `~/.kaneo/browser-profiles/<sanitised-name>`.
+   * Defaults to `~/.app-launcher/browser-profiles/<sanitised-name>`.
    */
   profileDir?: string;
   /** Path to a `.ico` file used as the shortcut icon. */
@@ -158,7 +158,9 @@ function buildBrowserArgs(
   exe: string,
 ): string[] {
   const args = [...userArgs];
-  const hasDebugPort = args.some((a) => a.startsWith("--remote-debugging-port"));
+  const hasDebugPort = args.some((a) =>
+    a.startsWith("--remote-debugging-port"),
+  );
   const hasUserDataDir = args.some((a) => a.startsWith("--user-data-dir"));
   const hasEnableLogging = args.some((a) => a.startsWith("--enable-logging"));
   const hasNoSandbox = args.some((a) => a === "--no-sandbox");
@@ -186,19 +188,6 @@ function buildBrowserArgs(
   }
 
   return args;
-}
-
-/**
- * Run a shell command and return `{ stdout, stderr, error }`.
- */
-function execAsync(
-  command: string,
-): Promise<{ stdout: string; stderr: string; error: Error | null }> {
-  return new Promise((resolve) => {
-    exec(command, { windowsHide: true }, (error, stdout, stderr) => {
-      resolve({ error, stdout: stdout ?? "", stderr: stderr ?? "" });
-    });
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -255,7 +244,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const sanitizedName = name.replace(/[^a-zA-Z0-9-_]/g, "-").toLowerCase();
   const profileDir =
     customProfileDir ||
-    path.join(os.homedir(), ".kaneo", "browser-profiles", sanitizedName);
+    path.join(os.homedir(), ".app-launcher", "browser-profiles", sanitizedName);
 
   // Initialize managers
   const processManager = new ProcessManager(logsDir);
@@ -268,7 +257,9 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   // Check single instance
   const anotherRunning = await singleInstance.isAnotherInstanceRunning();
   if (anotherRunning) {
-    console.log(`${name} is already running. Opening app window and exiting...`);
+    console.log(
+      `${name} is already running. Opening app window and exiting...`,
+    );
 
     // Spawn Chromium with the same --user-data-dir so its singleton logic
     // signals the already-running browser instance to open a new app window.
@@ -344,7 +335,11 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     const maxAttempts = 2;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const browserArgs = buildBrowserArgs(args, profileDir, resolvedExecutable!);
+      const browserArgs = buildBrowserArgs(
+        args,
+        profileDir,
+        resolvedExecutable!,
+      );
 
       const proc = spawn(resolvedExecutable!, browserArgs, {
         windowsHide: true,
@@ -358,20 +353,28 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
         void shutdown();
       });
 
-      const earlyExit = await Promise.race([
-        new Promise<number | null>((resolve) => {
-          proc.once("exit", (code) => resolve(code));
+      // Use a discriminated result to distinguish "browser exited" from
+      // "still running after 3 s". Using null for both cases would conflate
+      // a signal-killed browser (exit code null) with a running browser.
+      type RaceResult =
+        | { exited: true; code: number | null }
+        | { exited: false };
+      const raceResult = await Promise.race<RaceResult>([
+        new Promise<RaceResult>((resolve) => {
+          proc.once("exit", (code) => resolve({ exited: true, code }));
         }),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+        new Promise<RaceResult>((resolve) =>
+          setTimeout(() => resolve({ exited: false }), 3000),
+        ),
       ]);
 
-      if (earlyExit === null) {
+      if (!raceResult.exited) {
         browserProcess = proc;
         return proc;
       }
 
       console.log(
-        `Browser exited immediately (code ${earlyExit}, attempt ${attempt}/${maxAttempts}).`,
+        `Browser exited immediately (code ${raceResult.code}, attempt ${attempt}/${maxAttempts}).`,
       );
 
       if (attempt < maxAttempts) {
@@ -457,6 +460,5 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
       onError(error instanceof Error ? error : new Error(String(error)));
     }
     await shutdown();
-    throw error;
   }
 }

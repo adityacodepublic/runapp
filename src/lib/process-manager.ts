@@ -10,7 +10,9 @@ const isWindows = process.platform === "win32";
 // ---------------------------------------------------------------------------
 
 export interface PortCheck {
+  /** Full URL whose port is polled — e.g. `"http://localhost:3000"`. */
   url: string;
+  /** How long to wait in milliseconds before timing out (default: 60 000). */
   timeout?: number;
 }
 
@@ -336,7 +338,10 @@ export class ProcessManager {
         state.retrying = true;
         console.log(`[${config.name}] Restarting in ${RETRY_BACKOFF_MS}ms...`);
 
-        setTimeout(async () => {
+        setTimeout(() => {
+          // Wrap the async body so any unexpected throw becomes a logged
+          // rejection rather than a silent unhandled Promise rejection.
+          (async () => {
           if (this.stopping) {
             state.retrying = false;
             return;
@@ -372,15 +377,23 @@ export class ProcessManager {
           // background — purely informational, does not affect the retrying flag.
           if (config.portCheck) {
             const { url, timeout = 60_000 } = config.portCheck;
-            this.waitForPort(url, timeout).then((ready) => {
-              if (!ready && !this.stopping) {
-                console.error(
-                  `[${config.name}] Port not ready after restart (${url}). ` +
-                    `Will retry if the process crashes again.`,
-                );
-              }
-            });
+            this.waitForPort(url, timeout)
+              .then((ready) => {
+                if (!ready && !this.stopping) {
+                  console.error(
+                    `[${config.name}] Port not ready after restart (${url}). ` +
+                      `Will retry if the process crashes again.`,
+                  );
+                }
+              })
+              .catch((err: unknown) => {
+                console.error(`[${config.name}] waitForPort error after restart:`, err);
+              });
           }
+          })().catch((err: unknown) => {
+            console.error(`[${config.name}] Unexpected error during restart:`, err);
+            state.retrying = false;
+          });
         }, RETRY_BACKOFF_MS);
       });
     };

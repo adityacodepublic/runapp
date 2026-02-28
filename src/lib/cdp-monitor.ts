@@ -57,8 +57,9 @@ export interface CDPConnectOptions {
 // ---------------------------------------------------------------------------
 
 export class CDPMonitor {
-  ws: WebSocket | null = null;
-  pageTargets: Map<string, TargetInfo> = new Map();
+  private ws: WebSocket | null = null;
+  /** The set of currently open page targets, keyed by targetId. Read-only externally. */
+  readonly pageTargets: Map<string, TargetInfo> = new Map();
   private closeCallback: (() => void) | null = null;
   private connected = false;
   private pendingCommands: Map<number, PendingCommand> = new Map();
@@ -245,19 +246,22 @@ export class CDPMonitor {
       ws.once("open", () => {
         this.ws = ws;
         this.connected = true;
-        this._setupMessageHandler();
-        this._setupCloseHandler();
+        this._setupMessageHandler(ws);
+        this._setupCloseHandler(ws);
         resolve();
       });
 
       ws.once("error", (err: Error) => {
+        // Reset the flag here so a permanent connection failure doesn't leave
+        // _retrying stuck as true for the lifetime of this object.
+        this._retrying = false;
         reject(new Error(`Failed to connect to CDP: ${err.message}`));
       });
     });
   }
 
-  private _setupMessageHandler(): void {
-    this.ws!.on("message", (raw: WebSocket.RawData) => {
+  private _setupMessageHandler(ws: WebSocket): void {
+    ws.on("message", (raw: WebSocket.RawData) => {
       let msg: CDPResponse;
       try {
         msg = JSON.parse(raw.toString()) as CDPResponse;
@@ -282,8 +286,8 @@ export class CDPMonitor {
     });
   }
 
-  private _setupCloseHandler(): void {
-    this.ws!.on("close", () => {
+  private _setupCloseHandler(ws: WebSocket): void {
+    ws.on("close", () => {
       this.connected = false;
 
       for (const [, { reject }] of this.pendingCommands) {
@@ -296,7 +300,7 @@ export class CDPMonitor {
       }
     });
 
-    this.ws!.on("error", () => {
+    ws.on("error", () => {
       // Errors usually precede close — close handler will fire
     });
   }
