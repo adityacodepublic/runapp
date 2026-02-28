@@ -50,8 +50,17 @@ interface ManagedProcess {
 
 interface RetryState {
   config: ProcessConfig;
-  /** Epoch-ms timestamps of each crash within the current window. */
+  /** Crash timestamps within the current window. */
   crashTimestamps: number[];
+  /**
+   * Start of the current 60 s budget window.
+   * Resets to `now` whenever the process has been stable for >= RETRY_WINDOW_MS.
+   */
+  windowStart: number;
+  /** True while a restart is already scheduled — prevents duplicate restart chains. */
+  retrying: boolean;
+  /** The currently active child process — exit events from stale children are ignored. */
+  activeChild: ChildProcess | null;
 }
 
 const RETRY_MAX = 10;
@@ -243,42 +252,80 @@ export class ProcessManager {
   }
 
   /**
+   * Poll until the port at `url` is no longer bound (i.e. the previous process
+   * has fully released it), or until `timeoutMs` elapses.
+   */
+  private async waitForPortFree(url: string, timeoutMs: number): Promise<void> {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (!(await this.checkPortOpen(url))) return;
+      await new Promise<void>((r) => setTimeout(r, 200));
+    }
+  }
+
+  /**
    * Start a process and automatically restart it if it crashes.
    *
    * Retry policy:
-   *   - Up to RETRY_MAX (10) restarts within a RETRY_WINDOW_MS (60 s) sliding window.
-   *   - Each crash records a timestamp; entries older than the window are pruned before counting.
-   *   - When the limit is exhausted, `onExhausted(name)` is called and the process is left dead.
+   *   - Budget of RETRY_MAX (10) restarts per RETRY_WINDOW_MS (60 s) window.
+   *   - Window resets when the process has been stable for >= 60 s (stability reset):
+   *     if the gap since `windowStart` exceeds 60 s, the crash count resets to 0.
+   *   - When the budget is exhausted within a window, `onExhausted(name)` is called
+   *     and the process is left dead.
    *   - No retry fires while stopAll() is in progress.
-   *   - If the config has a portCheck, the launcher waits for the port to become available
-   *     after each restart (same timeout as the initial startup).
+   *   - Re-entrancy guard: if a restart is already in flight, duplicate exit events
+   *     are ignored.
+   *   - If the config has a portCheck, the launcher waits for the port to be free
+   *     before spawning the replacement (prevents port-conflict duplicate crash chains).
    */
   startWithRetry(
     config: ProcessConfig,
     onExhausted: (name: string) => void,
   ): ChildProcess {
-    // Initialise retry state for this process name (reset on every call so
-    // that a fresh startWithRetry after stopAll starts with a clean window).
-    this.retryStates.set(config.name, { config, crashTimestamps: [] });
+    const now = Date.now();
+    this.retryStates.set(config.name, {
+      config,
+      crashTimestamps: [],
+      windowStart: now,
+      retrying: false,
+      activeChild: null,
+    });
 
     const attach = (child: ChildProcess): void => {
+      // Mark this child as the active one before attaching the exit listener
+      const state = this.retryStates.get(config.name);
+      if (state) state.activeChild = child;
+
       child.once("exit", (code, signal) => {
         if (this.stopping) return;
 
         const state = this.retryStates.get(config.name);
         if (!state) return;
 
-        const now = Date.now();
-        // Prune timestamps outside the sliding window
-        state.crashTimestamps = state.crashTimestamps.filter(
-          (t) => now - t < RETRY_WINDOW_MS,
-        );
-        state.crashTimestamps.push(now);
+        // Stale-child guard: if a newer child has already been spawned,
+        // this exit event is from an old process (late OS delivery) — ignore it.
+        if (state.activeChild !== child) return;
 
+        // Re-entrancy guard — one restart chain at a time
+        if (state.retrying) return;
+
+        const crashTime = Date.now();
+        const elapsed = crashTime - state.windowStart;
+
+        // Bug 1 fix: stability-reset window.
+        // If the process was stable for >= RETRY_WINDOW_MS since the window
+        // started, reset the budget entirely and begin a fresh window.
+        if (elapsed >= RETRY_WINDOW_MS) {
+          state.crashTimestamps = [];
+          state.windowStart = crashTime;
+        }
+
+        state.crashTimestamps.push(crashTime);
         const attempts = state.crashTimestamps.length;
+
         console.error(
           `[${config.name}] process exited (code=${code ?? "null"}, signal=${signal ?? "null"}). ` +
-            `Crash ${attempts}/${RETRY_MAX} in the last ${RETRY_WINDOW_MS / 1000}s.`,
+            `Crash ${attempts}/${RETRY_MAX} in current window.`,
         );
 
         if (attempts >= RETRY_MAX) {
@@ -286,20 +333,43 @@ export class ProcessManager {
           return;
         }
 
+        state.retrying = true;
         console.log(`[${config.name}] Restarting in ${RETRY_BACKOFF_MS}ms...`);
 
-        setTimeout(() => {
-          if (this.stopping) return;
+        setTimeout(async () => {
+          if (this.stopping) {
+            state.retrying = false;
+            return;
+          }
+
+          // Bug 2 fix: wait for port to be released before spawning replacement.
+          if (config.portCheck) {
+            await this.waitForPortFree(config.portCheck.url, 10_000);
+          }
+
+          if (this.stopping) {
+            state.retrying = false;
+            return;
+          }
 
           // Remove the stale entry from the managed list before re-spawning
           this.processes = this.processes.filter((p) => p.process !== child);
 
           const newChild = this.start(config);
+          // activeChild is also updated inside attach(), but set it here first
+          // so there is zero gap between spawn and the stale-child guard activating.
+          state.activeChild = newChild;
           attach(newChild);
 
-          // If there is a portCheck, wait for the port in the background.
-          // We intentionally do NOT block here — a failure to reach the port
-          // is surfaced by the process exiting again, which re-enters this handler.
+          // Hold the re-entrancy guard for a short settle period after spawn so
+          // that a near-instant crash of the new child doesn't race back through
+          // the exit handler before this restart chain is fully complete.
+          setTimeout(() => {
+            state.retrying = false;
+          }, RETRY_BACKOFF_MS);
+
+          // If there is a portCheck, wait for the port to become ready in the
+          // background — purely informational, does not affect the retrying flag.
           if (config.portCheck) {
             const { url, timeout = 60_000 } = config.portCheck;
             this.waitForPort(url, timeout).then((ready) => {

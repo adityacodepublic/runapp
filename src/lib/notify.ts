@@ -58,7 +58,11 @@ export function showNotification(title: string, message: string): void {
       // powershell.exe can read it from both native Windows and WSL.
       const tmpDir = getWindowsTempDir();
       const ps1Path = path.join(tmpDir, "app-launcher-notify.ps1");
-      fs.writeFileSync(ps1Path, buildWindowsToastScript(t, m), "utf8");
+      // Prepend UTF-8 BOM (\uFEFF) so PowerShell reads the file as UTF-8
+      // rather than the system ANSI codepage (Windows-1252), which would
+      // corrupt non-ASCII characters like em dashes.
+      const script = "\uFEFF" + buildWindowsToastScript(t, m);
+      fs.writeFileSync(ps1Path, script, "utf8");
 
       const ps1WinPath = toWindowsPath(ps1Path);
 

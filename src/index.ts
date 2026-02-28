@@ -403,7 +403,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
       }
 
       processManager.startWithRetry(command, (deadName) => {
-        const msg = `${deadName} crashed 10 times in 60 s — leaving dead.`;
+        const msg = `${deadName} crashed 10 times in 60s - leaving dead.`;
         console.error(msg);
         showNotification(name, msg);
       });
