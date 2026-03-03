@@ -15,17 +15,17 @@ import { launchApp } from "runapp";
 
 await launchApp({
   name: "MyApp",
-  preferBrowser: "chrome",   // auto-detected; falls back silently if not found
+  preferBrowser: "chrome", // auto-detected; falls back silently if not found
   args: ["--app=http://localhost:3000"],
-  
+
   commands: [
     {
       name: "API Server",
       command: "node server.js",
       path: "./server",
-      portCheck: { url: "http://localhost:3000" }
-    }
-  ]
+      portCheck: { url: "http://localhost:3000" },
+    },
+  ],
 });
 ```
 
@@ -36,20 +36,21 @@ await launchApp({
 3. **Monitor process tree** - tracks browser and all child processes
 4. **Auto-cleanup** - stops all services when browser closes
 5. **System tray** (Windows only) - visual indicator with click-to-stop
+6. **Shared-instance command ensure** - when another launcher with the same `name` starts, it can ask the running instance to start missing services before opening a new window
 
 ## Options
 
-| Option | Type | Required | Description |
-|--------|------|----------|-------------|
-| `name` | string | ✓ | Application name (shown in tray on Windows) |
-| `executable` | string | | Path to browser executable (auto-detected if omitted) |
-| `preferBrowser` | string | | Preferred browser name — substring match e.g. `"helium"`, `"chrome"`, `"edge"` |
-| `args` | array | | Arguments to pass to browser |
-| `profileDir` | string | | Custom browser profile directory |
-| `icon` | string | | Path to `.ico` file for tray (Windows only) |
-| `commands` | array | | Background services to start |
-| `logsDir` | string | | Log directory (omit to disable logging) |
-| `debug` | boolean | | Log process tree (default: `false`) |
+| Option          | Type    | Required | Description                                                                                               |
+| --------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------- |
+| `name`          | string  | ✓        | Application name; scripts with the same `name` share one launcher instance                                |
+| `executable`    | string  |          | Path to browser executable (auto-detected if omitted)                                                     |
+| `preferBrowser` | string  |          | Preferred browser name — substring match e.g. `"helium"`, `"chrome"`, `"edge"`                            |
+| `args`          | array   |          | Arguments to pass to browser                                                                              |
+| `profileDir`    | string  |          | Custom browser profile directory                                                                          |
+| `icon`          | string  |          | Path to `.ico` file for tray (Windows only)                                                               |
+| `commands`      | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance |
+| `logsDir`       | string  |          | Log directory (omit to disable logging)                                                                   |
+| `debug`         | boolean |          | Log process tree (default: `false`)                                                                       |
 
 ### Command Options
 
@@ -69,11 +70,14 @@ await launchApp({
 }
 ```
 
+For shared-name multi-script setups, prefer defining `portCheck` on each command. Duplicate launch reconciliation uses `portCheck.url` as the primary command identity (fallback: `name + path + command/cmd+args`).
+
 ## Features
 
 - ✓ **Cross-platform** - Windows, Linux, macOS
 - ✓ **Browser auto-detection** - Finds Chrome, Edge, Brave, Vivaldi, Opera, Helium automatically
 - ✓ **Single instance** - Uses mutex to prevent duplicates
+- ✓ **Shared commands across duplicate launches** - second launch with same `name` asks the running instance to ensure missing `commands`
 - ✓ **Sequential startup** - Commands start one after another
 - ✓ **Port checking** - Waits for services to be ready
 - ✓ **Process tree monitoring** - Detects when browser actually exits
@@ -99,7 +103,9 @@ await launchApp({
   name: "Kanban",
   preferBrowser: "helium",
   args: ["--app=http://localhost:8765"],
-  commands: [ /* ... */ ]
+  commands: [
+    /* ... */
+  ],
 });
 ```
 
@@ -118,12 +124,23 @@ const browsers = await detectBrowsers();
 
 ## Examples
 
+### Shared Name / Multi-Script Setup
+
+If two scripts use the same `name`, only one launcher process remains alive. The second script:
+
+1. Sends its `commands` to the running instance
+2. The running instance checks each command (`portCheck.url` identity first; fallback to command signature)
+3. Missing services are started by the running instance
+4. A new app window is opened, then the second launcher exits
+
+This lets multiple entry scripts share common services while keeping one shutdown owner.
+
 ### Auto-Detected Browser
 
 ```javascript
 await launchApp({
   name: "Kanban",
-  preferBrowser: "helium",   // tries Helium first, falls back silently
+  preferBrowser: "helium", // tries Helium first, falls back silently
   args: ["--app=http://localhost:8765"],
 
   commands: [
@@ -131,14 +148,14 @@ await launchApp({
       name: "API",
       command: "node dist/index.js",
       path: "apps/api",
-      portCheck: { url: "http://localhost:1337" }
+      portCheck: { url: "http://localhost:1337" },
     },
     {
       name: "Web",
       command: "pnpm --filter @app/web preview",
-      portCheck: { url: "http://localhost:8765" }
-    }
-  ]
+      portCheck: { url: "http://localhost:8765" },
+    },
+  ],
 });
 ```
 
@@ -149,20 +166,20 @@ await launchApp({
   name: "Kanban",
   executable: "C:\\Users\\...\\chrome.exe",
   args: ["--app=http://localhost:8765"],
-  
+
   commands: [
     {
       name: "API",
       command: "node dist/index.js",
       path: "apps/api",
-      portCheck: { url: "http://localhost:1337" }
+      portCheck: { url: "http://localhost:1337" },
     },
     {
       name: "Web",
       command: "pnpm --filter @app/web preview",
-      portCheck: { url: "http://localhost:8765" }
-    }
-  ]
+      portCheck: { url: "http://localhost:8765" },
+    },
+  ],
 });
 ```
 

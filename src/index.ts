@@ -5,6 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { CDPMonitor } from "./lib/cdp-monitor.js";
 import { findBrowser } from "./lib/browser-detector.js";
+import {
+  sendInstanceRequest,
+  startInstanceServer,
+  type InstanceIPCRequest,
+} from "./lib/instance-ipc.js";
 import { showNotification } from "./lib/notify.js";
 import { ProcessManager } from "./lib/process-manager.js";
 import type { PortCheck as _PortCheck } from "./lib/process-manager.js";
@@ -185,6 +190,77 @@ function buildBrowserArgs(
   return args;
 }
 
+function getCommandIdentity(command: CommandConfig): string {
+  if (command.portCheck) {
+    try {
+      const url = new URL(command.portCheck.url);
+      return `port:${url.toString()}`;
+    } catch {
+      return `port:${command.portCheck.url}`;
+    }
+  }
+
+  const cwd = command.path ? path.resolve(command.path) : "";
+  if (command.cmd !== undefined) {
+    return `cmd:${cwd}|${command.name}|${command.cmd}|${command.args.join("\u001f")}`;
+  }
+
+  return `command:${cwd}|${command.name}|${command.command.trim().replace(/\s+/g, " ")}`;
+}
+
+function parseIPCCommand(value: unknown): CommandConfig | null {
+  if (!value || typeof value !== "object") return null;
+  const input = value as Record<string, unknown>;
+
+  if (typeof input.name !== "string") return null;
+  if (input.path !== undefined && typeof input.path !== "string") return null;
+
+  const portCheckRaw = input.portCheck;
+  let portCheck: PortCheck | undefined;
+  if (portCheckRaw !== undefined) {
+    if (!portCheckRaw || typeof portCheckRaw !== "object") return null;
+    const p = portCheckRaw as Record<string, unknown>;
+    if (typeof p.url !== "string") return null;
+    if (p.timeout !== undefined && typeof p.timeout !== "number") return null;
+    portCheck = { url: p.url, timeout: p.timeout as number | undefined };
+  }
+
+  const envRaw = input.env;
+  let env: Record<string, string> | undefined;
+  if (envRaw !== undefined) {
+    if (!envRaw || typeof envRaw !== "object") return null;
+    env = {};
+    for (const [k, v] of Object.entries(envRaw as Record<string, unknown>)) {
+      if (typeof v !== "string") return null;
+      env[k] = v;
+    }
+  }
+
+  if (typeof input.command === "string") {
+    return {
+      name: input.name,
+      command: input.command,
+      path: input.path as string | undefined,
+      env,
+      portCheck,
+    };
+  }
+
+  if (typeof input.cmd === "string" && Array.isArray(input.args)) {
+    if (!input.args.every((arg) => typeof arg === "string")) return null;
+    return {
+      name: input.name,
+      cmd: input.cmd,
+      args: input.args as string[],
+      path: input.path as string | undefined,
+      env,
+      portCheck,
+    };
+  }
+
+  return null;
+}
+
 // Main export
 
 export async function launchApp(options: LaunchAppOptions): Promise<void> {
@@ -244,7 +320,100 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const singleInstance = new SingleInstanceGuard(actualMutexName);
 
   let browserProcess: ChildProcess | null = null;
+  let instanceServer: { close: () => Promise<void> } | null = null;
   let isShuttingDown = false;
+  const ensuredCommandKeys = new Set<string>();
+  const inflightCommandEnsures = new Map<string, Promise<void>>();
+
+  const onCommandRetryExhausted = (deadName: string): void => {
+    const msg = `${deadName} crashed 10 times in 60s - leaving dead.`;
+    console.error(msg);
+    showNotification(name, msg);
+  };
+
+  async function ensureCommand(
+    command: CommandConfig,
+    mode: "strict" | "ensure",
+  ): Promise<void> {
+    const key = getCommandIdentity(command);
+    const existing = inflightCommandEnsures.get(key);
+    if (existing) {
+      await existing;
+      return;
+    }
+
+    const run = (async () => {
+      if (mode === "ensure") {
+        if (command.portCheck) {
+          const reachable = await processManager.checkPortOpen(command.portCheck.url);
+          if (reachable) {
+            ensuredCommandKeys.add(key);
+            return;
+          }
+        } else if (ensuredCommandKeys.has(key)) {
+          return;
+        }
+      }
+
+      console.log(`Starting ${command.name}...`);
+
+      if (mode === "strict" && command.portCheck) {
+        const port = new URL(command.portCheck.url).port;
+        await processManager.freePort(Number.parseInt(port, 10));
+      }
+
+      processManager.startWithRetry(command, onCommandRetryExhausted);
+
+      if (command.portCheck) {
+        const ready = await processManager.waitForPort(
+          command.portCheck.url,
+          command.portCheck.timeout ?? 60000,
+        );
+        if (!ready) {
+          throw new Error(`${command.name} failed to start`);
+        }
+      }
+
+      await new Promise<void>((r) => setTimeout(r, 500));
+      ensuredCommandKeys.add(key);
+    })();
+
+    inflightCommandEnsures.set(key, run);
+    try {
+      await run;
+    } finally {
+      inflightCommandEnsures.delete(key);
+    }
+  }
+
+  async function handleIPCRequest(request: InstanceIPCRequest): Promise<{
+    ok: boolean;
+    error?: string;
+  }> {
+    if (request.type !== "ensure-commands") {
+      return { ok: false, error: `Unknown request type: ${request.type}` };
+    }
+
+    const commandsRaw = request.commands;
+    if (!Array.isArray(commandsRaw)) {
+      return { ok: false, error: "Invalid payload: commands must be an array" };
+    }
+
+    const parsedCommands: CommandConfig[] = [];
+    for (const raw of commandsRaw) {
+      const parsed = parseIPCCommand(raw);
+      if (!parsed) {
+        return { ok: false, error: "Invalid command in ensure-commands payload" };
+      }
+      parsedCommands.push(parsed);
+    }
+
+    for (const command of parsedCommands) {
+      await ensureCommand(command, "ensure");
+    }
+
+    return { ok: true };
+  }
 
   // Check single instance
   const anotherRunning = await singleInstance.isAnotherInstanceRunning();
@@ -252,6 +421,30 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     console.log(
       `${name} is already running. Opening app window and exiting...`,
     );
+
+    if (commands.length > 0) {
+      try {
+        const response = await sendInstanceRequest(
+          actualMutexName,
+          {
+            type: "ensure-commands",
+            commands,
+          },
+          120000,
+        );
+        if (!response.ok) {
+          console.warn(
+            `Could not ensure shared commands in running instance: ${response.error ?? "unknown error"}`,
+          );
+        }
+      } catch (error) {
+        console.warn(
+          "Could not reach running instance to ensure commands. " +
+            "Opening app window without shared ensure.",
+          error,
+        );
+      }
+    }
 
     // Spawn Chromium with the same --user-data-dir so the running instance
     // opens a new app window. The spawned process is expected to exit 0.
@@ -304,6 +497,14 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     }
 
     await processManager.stopAll();
+    if (instanceServer) {
+      try {
+        await instanceServer.close();
+      } catch {
+        // Ignore IPC teardown failure during shutdown.
+      }
+      instanceServer = null;
+    }
     singleInstance.release();
 
     // Short delay to allow any in-flight notification process to start
@@ -401,31 +602,10 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
   // Start all commands sequentially
   try {
+    instanceServer = await startInstanceServer(actualMutexName, handleIPCRequest);
+
     for (const command of commands) {
-      console.log(`Starting ${command.name}...`);
-
-      if (command.portCheck) {
-        const port = new URL(command.portCheck.url).port;
-        await processManager.freePort(Number.parseInt(port, 10));
-      }
-
-      processManager.startWithRetry(command, (deadName) => {
-        const msg = `${deadName} crashed 10 times in 60s - leaving dead.`;
-        console.error(msg);
-        showNotification(name, msg);
-      });
-
-      if (command.portCheck) {
-        const ready = await processManager.waitForPort(
-          command.portCheck.url,
-          command.portCheck.timeout ?? 60000,
-        );
-        if (!ready) {
-          throw new Error(`${command.name} failed to start`);
-        }
-      }
-
-      await new Promise<void>((r) => setTimeout(r, 500));
+      await ensureCommand(command, "strict");
     }
 
     ensureProfileDir(profileDir);
