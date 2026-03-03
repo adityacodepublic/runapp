@@ -261,6 +261,97 @@ function parseIPCCommand(value: unknown): CommandConfig | null {
   return null;
 }
 
+function classifyEnsureActionableError(errorMessage: string): string | null {
+  const msg = errorMessage.toLowerCase();
+
+  if (
+    msg.includes("invalid command in ensure-commands payload") ||
+    msg.includes("invalid payload") ||
+    msg.includes("invalid url")
+  ) {
+    return (
+      "Shared launcher command config is invalid. " +
+      "Check command/cmd/args/env/portCheck in your launch script."
+    );
+  }
+
+  if (msg.includes("did not become ready") || msg.includes("failed to start")) {
+    return (
+      "A shared service did not become ready in time. " +
+      "Verify your service actually starts and matches portCheck.url."
+    );
+  }
+
+  if (
+    msg.includes("failed to spawn") ||
+    msg.includes("enoent") ||
+    msg.includes("spawn ")
+  ) {
+    return (
+      "A shared service command could not be started. " +
+      "Check command executable and working directory path."
+    );
+  }
+
+  return null;
+}
+
+function waitForSpawnOutcome(
+  child: ChildProcess,
+  commandName: string,
+  timeoutMs = 4000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.removeListener("spawn", onSpawn);
+      child.removeListener("error", onError);
+      child.removeListener("exit", onExit);
+      fn();
+    };
+
+    const onSpawn = (): void => {
+      settle(() => resolve());
+    };
+
+    const onError = (error: Error): void => {
+      settle(() =>
+        reject(
+          new Error(
+            `[${commandName}] Failed to spawn process: ${error.message}`,
+          ),
+        ),
+      );
+    };
+
+    const onExit = (
+      code: number | null,
+      signal: NodeJS.Signals | null,
+    ): void => {
+      settle(() =>
+        reject(
+          new Error(
+            `[${commandName}] Process exited before becoming ready ` +
+              `(code=${code ?? "null"}, signal=${signal ?? "null"}).`,
+          ),
+        ),
+      );
+    };
+
+    const timer = setTimeout(() => {
+      settle(() => resolve());
+    }, timeoutMs);
+
+    child.once("spawn", onSpawn);
+    child.once("error", onError);
+    child.once("exit", onExit);
+  });
+}
+
 // Main export
 
 export async function launchApp(options: LaunchAppOptions): Promise<void> {
@@ -345,7 +436,9 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     const run = (async () => {
       if (mode === "ensure") {
         if (command.portCheck) {
-          const reachable = await processManager.checkPortOpen(command.portCheck.url);
+          const reachable = await processManager.checkPortOpen(
+            command.portCheck.url,
+          );
           if (reachable) {
             ensuredCommandKeys.add(key);
             return;
@@ -362,15 +455,23 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
         await processManager.freePort(Number.parseInt(port, 10));
       }
 
-      processManager.startWithRetry(command, onCommandRetryExhausted);
+      const managedChild = processManager.startWithRetry(
+        command,
+        onCommandRetryExhausted,
+      );
+      await waitForSpawnOutcome(managedChild, command.name);
 
       if (command.portCheck) {
+        const timeout = command.portCheck.timeout ?? 60000;
         const ready = await processManager.waitForPort(
           command.portCheck.url,
-          command.portCheck.timeout ?? 60000,
+          timeout,
         );
         if (!ready) {
-          throw new Error(`${command.name} failed to start`);
+          throw new Error(
+            `[${command.name}] Service did not become ready at ` +
+              `${command.portCheck.url} within ${timeout}ms.`,
+          );
         }
       }
 
@@ -403,7 +504,10 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     for (const raw of commandsRaw) {
       const parsed = parseIPCCommand(raw);
       if (!parsed) {
-        return { ok: false, error: "Invalid command in ensure-commands payload" };
+        return {
+          ok: false,
+          error: "Invalid command in ensure-commands payload",
+        };
       }
       parsedCommands.push(parsed);
     }
@@ -433,6 +537,12 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
           120000,
         );
         if (!response.ok) {
+          const actionableMsg = classifyEnsureActionableError(
+            response.error ?? "unknown error",
+          );
+          if (actionableMsg) {
+            showNotification(name, actionableMsg);
+          }
           console.warn(
             `Could not ensure shared commands in running instance: ${response.error ?? "unknown error"}`,
           );
@@ -602,7 +712,10 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
   // Start all commands sequentially
   try {
-    instanceServer = await startInstanceServer(actualMutexName, handleIPCRequest);
+    instanceServer = await startInstanceServer(
+      actualMutexName,
+      handleIPCRequest,
+    );
 
     for (const command of commands) {
       await ensureCommand(command, "strict");
@@ -614,7 +727,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     console.log(`Opening ${name}...`);
     browserProcess = await openApp();
 
-    console.log("Connecting to browser via CDP...");
+    // console.log("Connecting to browser via CDP...");
     await cdpMonitor.connect(browserProcess, { timeout: 15000, profileDir });
 
     if (debug) {
