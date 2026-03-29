@@ -87,27 +87,31 @@ For shared-name multi-script setups, prefer defining `portCheck` on each command
 
 ## App Shortcut Registration
 
-If your launcher script calls `launchApp(...)`, you can run it once with
-`--create-app` to generate native app shortcuts and register them for
-per-user OS search.
+If your launcher script calls `launchApp(...)`, use the commands below:
+
+- `--create-app` creates local native app shortcut artifacts next to your script.
+- `--register-app` recreates local artifacts and registers them for per-user OS search.
+- `--unregister-app` removes only the per-user OS registration entry.
+
+Create local app shortcut artifacts:
 
 ```bash
 node path/to/your-launcher.js --create-app
 ```
 
-By default, registration targets per-user locations:
+Register app for per-user OS search (recreates local artifacts first):
+
+```bash
+node path/to/your-launcher.js --register-app
+```
+
+Per-user registration targets:
 
 - **Windows / WSL**: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\<Name>.lnk`
 - **macOS**: `~/Applications/<Name>.app`
 - **Linux**: `~/.local/share/applications/<Name>.desktop`
 
-Re-running `--create-app` updates/overwrites the existing per-user entry.
-
-To create shortcut artifacts without registration:
-
-```bash
-node path/to/your-launcher.js --create-app --no-register
-```
+Re-running `--register-app` updates/overwrites the existing per-user entry.
 
 To remove only the per-user OS registration entry (without deleting local
 shortcut/app artifacts next to your script):

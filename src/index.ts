@@ -379,9 +379,26 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     onError,
   } = options;
 
-  // `--create-app`: create a platform shortcut, register it per-user, and
-  // exit without launching. Pass --no-register to skip registration.
+  // `--create-app`: create a platform shortcut artifact and exit without
+  // launching. Registration is handled by `--register-app`.
   if (process.argv.includes("--create-app")) {
+    try {
+      validateCreateAppName(name);
+      const { createShortcut } = await import("./lib/shortcut.js");
+      const scriptPath = path.resolve(process.argv[1]);
+      const shortcutPath = await createShortcut({ name, scriptPath, icon });
+      console.log(`Shortcut created: ${shortcutPath}`);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error(errorMessage);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  // `--register-app`: recreate platform shortcut artifacts, register them
+  // per-user, and exit without launching.
+  if (process.argv.includes("--register-app")) {
     try {
       validateCreateAppName(name);
       const { createShortcut, registerShortcut } = await import(
@@ -389,18 +406,13 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
       );
       const scriptPath = path.resolve(process.argv[1]);
       const shortcutPath = await createShortcut({ name, scriptPath, icon });
-      console.log(`Shortcut created: ${shortcutPath}`);
+      console.log(`Shortcut recreated: ${shortcutPath}`);
 
-      const shouldRegister = !process.argv.includes("--no-register");
-      if (shouldRegister) {
-        const registeredPath = await registerShortcut({
-          name,
-          shortcutPath,
-        });
-        console.log(`App registered (per-user): ${registeredPath}`);
-      } else {
-        console.log("Registration skipped (--no-register).");
-      }
+      const registeredPath = await registerShortcut({
+        name,
+        shortcutPath,
+      });
+      console.log(`App registered (per-user): ${registeredPath}`);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       console.error(errorMessage);
