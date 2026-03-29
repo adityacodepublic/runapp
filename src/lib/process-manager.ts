@@ -17,33 +17,36 @@ export interface PortCheck {
 }
 
 /** Structured form: explicit cmd + args array. */
-interface ProcessConfigStructured {
-  name: string;
-  cmd: string;
-  args: string[];
-  /** Single-string command is not used when cmd is provided. */
-  command?: never;
+interface ProcessConfigBase {
+  identityKey: string;
+  displayLabel: string;
+  logKey: string;
   path?: string;
   env?: Record<string, string>;
   portCheck?: PortCheck;
 }
 
+interface ProcessConfigStructured extends ProcessConfigBase {
+  cmd: string;
+  args: string[];
+  /** Single-string command is not used when cmd is provided. */
+  command?: never;
+}
+
 /** Shorthand form: single string command (auto-split on whitespace). */
-interface ProcessConfigCommand {
-  name: string;
+interface ProcessConfigCommand extends ProcessConfigBase {
   command: string;
   /** Explicit cmd/args are not used when command string is provided. */
   cmd?: never;
   args?: never;
-  path?: string;
-  env?: Record<string, string>;
-  portCheck?: PortCheck;
 }
 
 export type ProcessConfig = ProcessConfigStructured | ProcessConfigCommand;
 
 interface ManagedProcess {
-  name: string;
+  identityKey: string;
+  logKey: string;
+  displayLabel: string;
   process: ChildProcess;
   pid: number | undefined;
   port: string | null;
@@ -99,14 +102,14 @@ export class ProcessManager {
     }
   }
 
-  private getLogPath(name: string): string | null {
+  private getLogPath(logKey: string): string | null {
     if (!this.logsDir) return null;
-    const sanitized = name.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
+    const sanitized = logKey.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
     return `${this.logsDir}/${sanitized}.log`;
   }
 
-  private clearLog(name: string): void {
-    const logPath = this.getLogPath(name);
+  private clearLog(logKey: string): void {
+    const logPath = this.getLogPath(logKey);
     if (logPath) {
       fs.writeFileSync(logPath, "", "utf8");
     }
@@ -211,8 +214,8 @@ export class ProcessManager {
   }
 
   start(config: ProcessConfig): ChildProcess {
-    const { name, path: cwd, env, portCheck } = config;
-    const logPath = this.getLogPath(name);
+    const { displayLabel, logKey, path: cwd, env, portCheck } = config;
+    const logPath = this.getLogPath(logKey);
 
     // Resolve cmd + args from either form
     let cmd: string;
@@ -227,7 +230,7 @@ export class ProcessManager {
       args = parts.slice(1);
     }
 
-    this.clearLog(name);
+    this.clearLog(logKey);
 
     const child = spawn(cmd, args, {
       cwd,
@@ -237,7 +240,7 @@ export class ProcessManager {
     });
 
     child.once("error", (err) => {
-      console.error(`[${name}] spawn error:`, err);
+      console.error(`[${displayLabel}] spawn error:`, err);
     });
 
     if (logPath) {
@@ -247,7 +250,9 @@ export class ProcessManager {
     }
 
     this.processes.push({
-      name,
+      identityKey: config.identityKey,
+      logKey: config.logKey,
+      displayLabel,
       process: child,
       pid: child.pid,
       port: portCheck ? new URL(portCheck.url).port : null,
@@ -272,14 +277,14 @@ export class ProcessManager {
   /**
    * Start a process and restart it on crashes according to a retry budget.
    * Budget: RETRY_MAX restarts per RETRY_WINDOW_MS. Window resets after stability.
-   * When exhausted, `onExhausted(name)` is called. Port checks delay restarts.
+   * When exhausted, `onExhausted(displayLabel)` is called. Port checks delay restarts.
    */
   startWithRetry(
     config: ProcessConfig,
-    onExhausted: (name: string) => void,
+    onExhausted: (displayLabel: string) => void,
   ): ChildProcess {
     const now = Date.now();
-    this.retryStates.set(config.name, {
+    this.retryStates.set(config.logKey, {
       config,
       crashTimestamps: [],
       windowStart: now,
@@ -289,7 +294,7 @@ export class ProcessManager {
 
     const attach = (child: ChildProcess): void => {
       // Mark this child as the active one before attaching the exit listener
-      const state = this.retryStates.get(config.name);
+      const state = this.retryStates.get(config.logKey);
       if (state) state.activeChild = child;
 
       const handleFailure = (
@@ -299,7 +304,7 @@ export class ProcessManager {
       ): void => {
         if (this.stopping) return;
 
-        const state = this.retryStates.get(config.name);
+        const state = this.retryStates.get(config.logKey);
         if (!state) return;
 
         // Stale-child guard: if a newer child has already been spawned,
@@ -323,23 +328,25 @@ export class ProcessManager {
 
         if (error) {
           console.error(
-            `[${config.name}] process spawn error (${error.message}). ` +
+            `[${config.displayLabel}] process spawn error (${error.message}). ` +
               `Crash ${attempts}/${RETRY_MAX} in current window.`,
           );
         } else {
           console.error(
-            `[${config.name}] process exited (code=${code ?? "null"}, signal=${signal ?? "null"}). ` +
+            `[${config.displayLabel}] process exited (code=${code ?? "null"}, signal=${signal ?? "null"}). ` +
               `Crash ${attempts}/${RETRY_MAX} in current window.`,
           );
         }
 
         if (attempts >= RETRY_MAX) {
-          onExhausted(config.name);
+          onExhausted(config.displayLabel);
           return;
         }
 
         state.retrying = true;
-        console.log(`[${config.name}] Restarting in ${RETRY_BACKOFF_MS}ms...`);
+        console.log(
+          `[${config.displayLabel}] Restarting in ${RETRY_BACKOFF_MS}ms...`,
+        );
 
         setTimeout(() => {
           // Execute async restart logic and log any unexpected errors.
@@ -383,21 +390,21 @@ export class ProcessManager {
                 .then((ready) => {
                   if (!ready && !this.stopping) {
                     console.error(
-                      `[${config.name}] Port not ready after restart (${url}). ` +
+                      `[${config.displayLabel}] Port not ready after restart (${url}). ` +
                         `Will retry if the process crashes again.`,
                     );
                   }
                 })
                 .catch((err: unknown) => {
                   console.error(
-                    `[${config.name}] waitForPort error after restart:`,
+                    `[${config.displayLabel}] waitForPort error after restart:`,
                     err,
                   );
                 });
             }
           })().catch((err: unknown) => {
             console.error(
-              `[${config.name}] Unexpected error during restart:`,
+              `[${config.displayLabel}] Unexpected error during restart:`,
               err,
             );
             state.retrying = false;

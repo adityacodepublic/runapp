@@ -20,7 +20,6 @@ await launchApp({
 
   commands: [
     {
-      name: "API Server",
       command: "node server.js",
       path: "./server",
       portCheck: { url: "http://localhost:3000" },
@@ -56,13 +55,12 @@ await launchApp({
 
 ```javascript
 {
-  name: "Server",            // For logging
   command: "node server.js", // Single-string command (splits on whitespace)
   // -- OR use structured form: --
   // cmd: "node",            // Executable (takes precedence over command)
   // args: ["server.js"],    // Arguments
   path: "./server",          // Working directory (relative or absolute)
-  env: { PORT: 3000 },       // Extra env vars
+  env: { PORT: "3000" },    // Extra env vars (string values)
   portCheck: {               // Wait for port
     url: "http://localhost:3000",
     timeout: 60000
@@ -70,7 +68,7 @@ await launchApp({
 }
 ```
 
-For shared-name multi-script setups, prefer defining `portCheck` on each command. Duplicate launch reconciliation uses `portCheck.url` as the primary command identity (fallback: `name + path + command/cmd+args`).
+For shared-name multi-script setups, prefer defining `portCheck` on each command. Duplicate launch reconciliation uses `portCheck.url` as the primary command identity (fallback: `path + command/cmd+args + env`).
 
 ## Features
 
@@ -180,13 +178,11 @@ await launchApp({
 
   commands: [
     {
-      name: "API",
       command: "node dist/index.js",
       path: "apps/api",
       portCheck: { url: "http://localhost:1337" },
     },
     {
-      name: "Web",
       command: "pnpm --filter @app/web preview",
       portCheck: { url: "http://localhost:8765" },
     },
@@ -204,13 +200,11 @@ await launchApp({
 
   commands: [
     {
-      name: "API",
       command: "node dist/index.js",
       path: "apps/api",
       portCheck: { url: "http://localhost:1337" },
     },
     {
-      name: "Web",
       command: "pnpm --filter @app/web preview",
       portCheck: { url: "http://localhost:8765" },
     },

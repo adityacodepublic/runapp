@@ -37,8 +37,6 @@ type PortCheck = _PortCheck;
  */
 export type CommandConfig =
   | {
-      /** Human-readable label used in log messages. */
-      name: string;
       /**
        * Single-string command that will be split on whitespace.
        * Example: `"node dist/index.js"`.
@@ -53,8 +51,6 @@ export type CommandConfig =
       portCheck?: PortCheck;
     }
   | {
-      /** Human-readable label used in log messages. */
-      name: string;
       /** Executable to run (takes precedence over `command`). */
       cmd: string;
       /** Argument list for `cmd`. */
@@ -198,75 +194,214 @@ function buildBrowserArgs(
   return args;
 }
 
-function getCommandIdentity(command: CommandConfig): string {
-  if (command.portCheck) {
-    try {
-      const url = new URL(command.portCheck.url);
-      return `port:${url.toString()}`;
-    } catch {
-      return `port:${command.portCheck.url}`;
-    }
-  }
-
-  const cwd = command.path ? path.resolve(command.path) : "";
-  if (command.cmd !== undefined) {
-    return `cmd:${cwd}|${command.name}|${command.cmd}|${command.args.join("\u001f")}`;
-  }
-
-  return `command:${cwd}|${command.name}|${command.command.trim().replace(/\s+/g, " ")}`;
+interface RuntimeCommand {
+  config: CommandConfig;
+  identityKey: string;
+  displayLabel: string;
+  logKey: string;
 }
 
-function parseIPCCommand(value: unknown): CommandConfig | null {
-  if (!value || typeof value !== "object") return null;
-  const input = value as Record<string, unknown>;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
 
-  if (typeof input.name !== "string") return null;
-  if (input.path !== undefined && typeof input.path !== "string") return null;
+function normalizeCommandString(command: string): string {
+  return command.trim().replace(/\s+/g, " ");
+}
 
-  const portCheckRaw = input.portCheck;
-  let portCheck: PortCheck | undefined;
-  if (portCheckRaw !== undefined) {
-    if (!portCheckRaw || typeof portCheckRaw !== "object") return null;
-    const p = portCheckRaw as Record<string, unknown>;
-    if (typeof p.url !== "string") return null;
-    if (p.timeout !== undefined && typeof p.timeout !== "number") return null;
-    portCheck = { url: p.url, timeout: p.timeout as number | undefined };
+function normalizeEnvForIdentity(env?: Record<string, string>): string {
+  if (!env) return "";
+  const pairs = Object.entries(env)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`);
+  return pairs.join("\u001f");
+}
+
+function formatCommandExecution(command: CommandConfig): string {
+  if (command.cmd !== undefined) {
+    return [command.cmd, ...command.args].join(" ");
+  }
+  return normalizeCommandString(command.command);
+}
+
+function formatCommandLabel(command: CommandConfig, index: number): string {
+  const pathPart = command.path ?? "(cwd)";
+  return `command[${index}] ${pathPart} ${formatCommandExecution(command)}`;
+}
+
+function getCommandIdentity(command: CommandConfig): string {
+  if (command.portCheck) {
+    const url = new URL(command.portCheck.url);
+    return `port:${url.toString()}`;
   }
 
-  const envRaw = input.env;
-  let env: Record<string, string> | undefined;
-  if (envRaw !== undefined) {
-    if (!envRaw || typeof envRaw !== "object") return null;
-    env = {};
-    for (const [k, v] of Object.entries(envRaw as Record<string, unknown>)) {
-      if (typeof v !== "string") return null;
-      env[k] = v;
+  const cwd = path.resolve(command.path ?? process.cwd());
+  const envKey = normalizeEnvForIdentity(command.env);
+  if (command.cmd !== undefined) {
+    return `cmd:${cwd}|${command.cmd}|${command.args.join("\u001f")}|env:${envKey}`;
+  }
+
+  return `command:${cwd}|${normalizeCommandString(command.command)}|env:${envKey}`;
+}
+
+function validateCommandConfig(value: unknown, location: string): CommandConfig {
+  if (!isRecord(value)) {
+    throw new Error(`${location}: expected an object.`);
+  }
+
+  const allowedKeys = new Set(["command", "cmd", "args", "path", "env", "portCheck"]);
+  for (const key of Object.keys(value)) {
+    if (!allowedKeys.has(key)) {
+      throw new Error(
+        `${location}: unexpected field '${key}'. Allowed fields: command, cmd, args, path, env, portCheck.`,
+      );
     }
   }
 
-  if (typeof input.command === "string") {
+  const hasCommand = Object.hasOwn(value, "command");
+  const hasCmd = Object.hasOwn(value, "cmd");
+  const hasArgs = Object.hasOwn(value, "args");
+
+  if (hasCommand && (hasCmd || hasArgs)) {
+    throw new Error(
+      `${location}: provide either 'command' or 'cmd'+'args', not both.`,
+    );
+  }
+
+  if (!hasCommand && !hasCmd && !hasArgs) {
+    throw new Error(
+      `${location}: missing command. Provide either 'command' or 'cmd'+'args'.`,
+    );
+  }
+
+  if (hasArgs !== hasCmd) {
+    throw new Error(`${location}: 'cmd' and 'args' must be provided together.`);
+  }
+
+  let commandPath: string | undefined;
+  if (value.path !== undefined) {
+    if (typeof value.path !== "string") {
+      throw new Error(`${location}.path must be a string.`);
+    }
+    commandPath = value.path;
+  }
+
+  let env: Record<string, string> | undefined;
+  if (value.env !== undefined) {
+    if (!isRecord(value.env)) {
+      throw new Error(`${location}.env must be an object of string values.`);
+    }
+    env = {};
+    for (const [key, envValue] of Object.entries(value.env)) {
+      if (typeof envValue !== "string") {
+        throw new Error(`${location}.env.${key} must be a string.`);
+      }
+      env[key] = envValue;
+    }
+  }
+
+  let portCheck: PortCheck | undefined;
+  if (value.portCheck !== undefined) {
+    if (!isRecord(value.portCheck)) {
+      throw new Error(`${location}.portCheck must be an object.`);
+    }
+    const allowedPortCheckKeys = new Set(["url", "timeout"]);
+    for (const key of Object.keys(value.portCheck)) {
+      if (!allowedPortCheckKeys.has(key)) {
+        throw new Error(
+          `${location}.portCheck: unexpected field '${key}'. Allowed fields: url, timeout.`,
+        );
+      }
+    }
+
+    const urlRaw = value.portCheck.url;
+    if (typeof urlRaw !== "string") {
+      throw new Error(`${location}.portCheck.url must be a string.`);
+    }
+    try {
+      new URL(urlRaw);
+    } catch {
+      throw new Error(`${location}.portCheck.url must be a valid URL.`);
+    }
+
+    const timeoutRaw = value.portCheck.timeout;
+    if (
+      timeoutRaw !== undefined &&
+      (typeof timeoutRaw !== "number" || !Number.isFinite(timeoutRaw) || timeoutRaw <= 0)
+    ) {
+      throw new Error(`${location}.portCheck.timeout must be a positive number.`);
+    }
+
+    portCheck = {
+      url: urlRaw,
+      timeout: timeoutRaw as number | undefined,
+    };
+  }
+
+  if (hasCommand) {
+    if (typeof value.command !== "string") {
+      throw new Error(`${location}.command must be a string.`);
+    }
+    if (normalizeCommandString(value.command) === "") {
+      throw new Error(`${location}.command must not be empty.`);
+    }
     return {
-      name: input.name,
-      command: input.command,
-      path: input.path as string | undefined,
+      command: value.command,
+      path: commandPath,
       env,
       portCheck,
     };
   }
 
-  if (typeof input.cmd === "string" && Array.isArray(input.args)) {
-    if (!input.args.every((arg) => typeof arg === "string")) return null;
-    return {
-      name: input.name,
-      cmd: input.cmd,
-      args: input.args as string[],
-      path: input.path as string | undefined,
-      env,
-      portCheck,
-    };
+  if (typeof value.cmd !== "string") {
+    throw new Error(`${location}.cmd must be a string.`);
+  }
+  if (value.cmd.trim() === "") {
+    throw new Error(`${location}.cmd must not be empty.`);
+  }
+  if (!Array.isArray(value.args)) {
+    throw new Error(`${location}.args must be an array of strings.`);
+  }
+  if (!value.args.every((arg) => typeof arg === "string")) {
+    throw new Error(`${location}.args must contain only strings.`);
   }
 
-  return null;
+  return {
+    cmd: value.cmd,
+    args: value.args,
+    path: commandPath,
+    env,
+    portCheck,
+  };
+}
+
+function toRuntimeCommand(command: CommandConfig, index: number): RuntimeCommand {
+  const identityKey = getCommandIdentity(command);
+  return {
+    config: command,
+    identityKey,
+    displayLabel: formatCommandLabel(command, index),
+    logKey: `command[${index}] ${identityKey}`,
+  };
+}
+
+function normalizeCommandList(commandsValue: unknown, location: string): RuntimeCommand[] {
+  if (!Array.isArray(commandsValue)) {
+    throw new Error(`${location} must be an array.`);
+  }
+
+  return commandsValue.map((raw, index) => {
+    const command = validateCommandConfig(raw, `${location}[${index}]`);
+    return toRuntimeCommand(command, index);
+  });
+}
+
+function parseIPCCommand(value: unknown, index: number): RuntimeCommand {
+  const command = validateCommandConfig(
+    value,
+    `ensure-commands payload commands[${index}]`,
+  );
+  return toRuntimeCommand(command, index);
 }
 
 function classifyEnsureActionableError(errorMessage: string): string | null {
@@ -371,13 +506,25 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     args = [],
     profileDir: customProfileDir,
     icon,
-    commands = [],
+    commands: commandsInput = [],
     logsDir,
     debug = false,
     onReady,
     onClose,
     onError,
   } = options;
+
+  // Validate command configs early so all modes (including create/register/
+  // unregister shortcut flows) report config errors consistently.
+  let commands: RuntimeCommand[];
+  try {
+    commands = normalizeCommandList(commandsInput, "commands");
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    console.error(errorMessage);
+    process.exitCode = 1;
+    return;
+  }
 
   // `--create-app`: create a platform shortcut artifact and exit without
   // launching. Registration is handled by `--register-app`.
@@ -477,17 +624,17 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const ensuredCommandKeys = new Set<string>();
   const inflightCommandEnsures = new Map<string, Promise<void>>();
 
-  const onCommandRetryExhausted = (deadName: string): void => {
-    const msg = `${deadName} crashed 10 times in 60s - leaving dead.`;
+  const onCommandRetryExhausted = (displayLabel: string): void => {
+    const msg = `${displayLabel} crashed 10 times in 60s - leaving dead.`;
     console.error(msg);
     showNotification(name, msg);
   };
 
   async function ensureCommand(
-    command: CommandConfig,
+    command: RuntimeCommand,
     mode: "strict" | "ensure",
   ): Promise<void> {
-    const key = getCommandIdentity(command);
+    const key = command.identityKey;
     const existing = inflightCommandEnsures.get(key);
     if (existing) {
       await existing;
@@ -496,9 +643,9 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
     const run = (async () => {
       if (mode === "ensure") {
-        if (command.portCheck) {
+        if (command.config.portCheck) {
           const reachable = await processManager.checkPortOpen(
-            command.portCheck.url,
+            command.config.portCheck.url,
           );
           if (reachable) {
             ensuredCommandKeys.add(key);
@@ -509,29 +656,31 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
         }
       }
 
-      console.log(`Starting ${command.name}...`);
+      console.log(`Starting ${command.displayLabel}...`);
 
-      if (mode === "strict" && command.portCheck) {
-        const port = new URL(command.portCheck.url).port;
+      if (mode === "strict" && command.config.portCheck) {
+        const port = new URL(command.config.portCheck.url).port;
         await processManager.freePort(Number.parseInt(port, 10));
       }
 
-      const managedChild = processManager.startWithRetry(
-        command,
-        onCommandRetryExhausted,
-      );
-      await waitForSpawnOutcome(managedChild, command.name);
+      const managedChild = processManager.startWithRetry({
+        ...command.config,
+        identityKey: command.identityKey,
+        displayLabel: command.displayLabel,
+        logKey: command.logKey,
+      }, onCommandRetryExhausted);
+      await waitForSpawnOutcome(managedChild, command.displayLabel);
 
-      if (command.portCheck) {
-        const timeout = command.portCheck.timeout ?? 60000;
+      if (command.config.portCheck) {
+        const timeout = command.config.portCheck.timeout ?? 60000;
         const ready = await processManager.waitForPort(
-          command.portCheck.url,
+          command.config.portCheck.url,
           timeout,
         );
         if (!ready) {
           throw new Error(
-            `[${command.name}] Service did not become ready at ` +
-              `${command.portCheck.url} within ${timeout}ms.`,
+            `[${command.displayLabel}] Service did not become ready at ` +
+              `${command.config.portCheck.url} within ${timeout}ms.`,
           );
         }
       }
@@ -561,16 +710,20 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
       return { ok: false, error: "Invalid payload: commands must be an array" };
     }
 
-    const parsedCommands: CommandConfig[] = [];
-    for (const raw of commandsRaw) {
-      const parsed = parseIPCCommand(raw);
-      if (!parsed) {
+    const parsedCommands: RuntimeCommand[] = [];
+    for (let i = 0; i < commandsRaw.length; i++) {
+      const raw = commandsRaw[i];
+      try {
+        const parsed = parseIPCCommand(raw, i);
+        parsedCommands.push(parsed);
+      } catch (error) {
+        const errorMessage =
+          error instanceof Error ? error.message : String(error);
         return {
           ok: false,
-          error: "Invalid command in ensure-commands payload",
+          error: `Invalid command in ensure-commands payload: ${errorMessage}`,
         };
       }
-      parsedCommands.push(parsed);
     }
 
     for (const command of parsedCommands) {
@@ -591,12 +744,12 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
       try {
         const response = await sendInstanceRequest(
           actualMutexName,
-          {
-            type: "ensure-commands",
-            commands,
-          },
-          120000,
-        );
+            {
+              type: "ensure-commands",
+              commands: commands.map((command) => command.config),
+            },
+            120000,
+          );
         if (!response.ok) {
           const actionableMsg = classifyEnsureActionableError(
             response.error ?? "unknown error",
