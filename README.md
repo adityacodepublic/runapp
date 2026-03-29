@@ -85,6 +85,37 @@ For shared-name multi-script setups, prefer defining `portCheck` on each command
 - ✓ **Graceful shutdown** - SIGINT/SIGTERM handling
 - ✓ **Process cleanup** - Kills entire process tree
 
+## App Shortcut Registration
+
+If your launcher script calls `launchApp(...)`, you can run it once with
+`--create-app` to generate native app shortcuts and register them for
+per-user OS search.
+
+```bash
+node path/to/your-launcher.js --create-app
+```
+
+By default, registration targets per-user locations:
+
+- **Windows / WSL**: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\<Name>.lnk`
+- **macOS**: `~/Applications/<Name>.app`
+- **Linux**: `~/.local/share/applications/<Name>.desktop`
+
+Re-running `--create-app` updates/overwrites the existing per-user entry.
+
+To create shortcut artifacts without registration:
+
+```bash
+node path/to/your-launcher.js --create-app --no-register
+```
+
+To remove only the per-user OS registration entry (without deleting local
+shortcut/app artifacts next to your script):
+
+```bash
+node path/to/your-launcher.js --unregister-app
+```
+
 ## Auto-Detection
 
 When `executable` is omitted, the launcher automatically scans for installed Chromium-based browsers using platform-native mechanisms:

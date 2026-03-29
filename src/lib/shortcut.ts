@@ -13,6 +13,7 @@
 
 import { execSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { extractLargestPng } from "./ico-parser.js";
 import { isWSL, toWindowsPath, getWindowsTempDir } from "./wsl.js";
@@ -33,6 +34,18 @@ export interface CreateShortcutOptions {
    * Defaults to `process.execPath`.
    */
   runtime?: string;
+}
+
+export interface RegisterShortcutOptions {
+  /** Application name — used for the registered app entry. */
+  name: string;
+  /** Path returned by createShortcut(). */
+  shortcutPath: string;
+}
+
+export interface UnregisterShortcutOptions {
+  /** Application name — used for the registered app entry. */
+  name: string;
 }
 
 /**
@@ -96,6 +109,196 @@ export async function createShortcut(
     return createMacOSShortcut(name, scriptPath, scriptDir, icon, runtime);
   }
   return createLinuxShortcut(name, scriptPath, scriptDir, icon, runtime);
+}
+
+/**
+ * Register a created shortcut/app artifact in per-user OS app locations so it
+ * becomes discoverable in default app search interfaces.
+ *
+ * Windows / WSL: Start Menu Programs
+ * macOS:         ~/Applications
+ * Linux:         ~/.local/share/applications
+ */
+export async function registerShortcut(
+  options: RegisterShortcutOptions,
+): Promise<string> {
+  const { name, shortcutPath } = options;
+
+  if (process.platform === "win32" || isWSL()) {
+    return registerWindowsStartMenuShortcut(name, shortcutPath);
+  }
+  if (process.platform === "darwin") {
+    return registerMacOSApplication(name, shortcutPath);
+  }
+  return registerLinuxDesktopEntry(name, shortcutPath);
+}
+
+export async function unregisterShortcut(
+  options: UnregisterShortcutOptions,
+): Promise<{ path: string; removed: boolean }> {
+  const { name } = options;
+
+  if (process.platform === "win32" || isWSL()) {
+    const targetPath = getWindowsStartMenuShortcutPath(name);
+    return removeRegisteredPath(targetPath);
+  }
+  if (process.platform === "darwin") {
+    const targetPath = getMacOSApplicationsPath(name);
+    return removeRegisteredPath(targetPath);
+  }
+
+  const targetPath = getLinuxDesktopEntryPath(name);
+  return removeRegisteredPath(targetPath);
+}
+
+function removeRegisteredPath(targetPath: string): { path: string; removed: boolean } {
+  if (!fs.existsSync(targetPath)) {
+    return { path: targetPath, removed: false };
+  }
+
+  const stat = fs.statSync(targetPath);
+  if (stat.isDirectory()) {
+    fs.rmSync(targetPath, { recursive: true, force: true });
+  } else {
+    fs.unlinkSync(targetPath);
+  }
+
+  return { path: targetPath, removed: true };
+}
+
+function resolveWindowsAppDataDir(): string {
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA;
+    if (!appData) {
+      throw new Error("APPDATA is not set. Cannot register Start Menu app.");
+    }
+    return appData;
+  }
+
+  try {
+    const winPath = spawnSync("cmd.exe", ["/c", "echo", "%APPDATA%"], {
+      windowsHide: true,
+      timeout: 5000,
+    })
+      .stdout.toString()
+      .trim();
+    if (!winPath) {
+      throw new Error("Could not resolve %APPDATA% from cmd.exe.");
+    }
+
+    const wslPath = spawnSync("wslpath", [winPath], { timeout: 5000 })
+      .stdout.toString()
+      .trim();
+    if (!wslPath) {
+      throw new Error("Could not convert APPDATA path via wslpath.");
+    }
+
+    return wslPath;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to resolve Windows APPDATA path: ${msg}`);
+  }
+}
+
+function registerWindowsStartMenuShortcut(
+  name: string,
+  shortcutPath: string,
+): string {
+  if (!shortcutPath.toLowerCase().endsWith(".lnk")) {
+    throw new Error(
+      `Expected a .lnk shortcut for Windows registration, got: ${shortcutPath}`,
+    );
+  }
+
+  const startMenuDir = getWindowsStartMenuProgramsDir();
+  ensureDirExists(startMenuDir);
+
+  const targetPath = path.join(startMenuDir, `${name}.lnk`);
+  fs.copyFileSync(shortcutPath, targetPath);
+  return targetPath;
+}
+
+function getWindowsStartMenuProgramsDir(): string {
+  const appDataDir = resolveWindowsAppDataDir();
+  return path.join(
+    appDataDir,
+    "Microsoft",
+    "Windows",
+    "Start Menu",
+    "Programs",
+  );
+}
+
+function getWindowsStartMenuShortcutPath(name: string): string {
+  return path.join(getWindowsStartMenuProgramsDir(), `${name}.lnk`);
+}
+
+function ensureDirExists(dirPath: string): void {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EEXIST") {
+      throw error;
+    }
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(dirPath);
+  } catch {
+    throw new Error(`Could not create directory: ${dirPath}`);
+  }
+
+  if (!stat.isDirectory()) {
+    throw new Error(`Path exists but is not a directory: ${dirPath}`);
+  }
+}
+
+function registerMacOSApplication(name: string, appPath: string): string {
+  if (!appPath.endsWith(".app")) {
+    throw new Error(`Expected a .app bundle for macOS registration, got: ${appPath}`);
+  }
+  if (!fs.existsSync(appPath)) {
+    throw new Error(`App bundle not found: ${appPath}`);
+  }
+
+  const applicationsDir = path.join(os.homedir(), "Applications");
+  fs.mkdirSync(applicationsDir, { recursive: true });
+
+  const targetPath = getMacOSApplicationsPath(name);
+  fs.rmSync(targetPath, { recursive: true, force: true });
+  fs.cpSync(appPath, targetPath, { recursive: true });
+
+  return targetPath;
+}
+
+function getMacOSApplicationsPath(name: string): string {
+  return path.join(os.homedir(), "Applications", `${name}.app`);
+}
+
+function registerLinuxDesktopEntry(name: string, desktopPath: string): string {
+  if (!desktopPath.endsWith(".desktop")) {
+    throw new Error(
+      `Expected a .desktop file for Linux registration, got: ${desktopPath}`,
+    );
+  }
+  if (!fs.existsSync(desktopPath)) {
+    throw new Error(`Desktop entry not found: ${desktopPath}`);
+  }
+
+  const applicationsDir = path.join(os.homedir(), ".local", "share", "applications");
+  fs.mkdirSync(applicationsDir, { recursive: true });
+
+  const targetPath = getLinuxDesktopEntryPath(name);
+  fs.copyFileSync(desktopPath, targetPath);
+  fs.chmodSync(targetPath, 0o755);
+  return targetPath;
+}
+
+function getLinuxDesktopEntryPath(name: string): string {
+  return path.join(os.homedir(), ".local", "share", "applications", `${name}.desktop`);
 }
 
 // ---------------------------------------------------------------------------

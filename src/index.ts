@@ -379,14 +379,48 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     onError,
   } = options;
 
-  // `--create-app`: create a platform shortcut and exit without launching.
+  // `--create-app`: create a platform shortcut, register it per-user, and
+  // exit without launching. Pass --no-register to skip registration.
   if (process.argv.includes("--create-app")) {
     try {
       validateCreateAppName(name);
-      const { createShortcut } = await import("./lib/shortcut.js");
+      const { createShortcut, registerShortcut } = await import(
+        "./lib/shortcut.js"
+      );
       const scriptPath = path.resolve(process.argv[1]);
-      const result = await createShortcut({ name, scriptPath, icon });
-      console.log(`Shortcut created: ${result}`);
+      const shortcutPath = await createShortcut({ name, scriptPath, icon });
+      console.log(`Shortcut created: ${shortcutPath}`);
+
+      const shouldRegister = !process.argv.includes("--no-register");
+      if (shouldRegister) {
+        const registeredPath = await registerShortcut({
+          name,
+          shortcutPath,
+        });
+        console.log(`App registered (per-user): ${registeredPath}`);
+      } else {
+        console.log("Registration skipped (--no-register).");
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error(errorMessage);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  // `--unregister-app`: remove per-user OS app registration and exit.
+  // Local shortcut artifacts next to the script are preserved.
+  if (process.argv.includes("--unregister-app")) {
+    try {
+      validateCreateAppName(name);
+      const { unregisterShortcut } = await import("./lib/shortcut.js");
+      const result = await unregisterShortcut({ name });
+      if (result.removed) {
+        console.log(`App unregistered (per-user): ${result.path}`);
+      } else {
+        console.log(`No registered app entry found: ${result.path}`);
+      }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       console.error(errorMessage);
