@@ -115,6 +115,14 @@ export interface LaunchAppOptions {
 
 // Internal helpers
 
+function validateCreateAppName(name: string): void {
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) {
+    throw new Error(
+      `Invalid app name "${name}": only letters, numbers, "_" and "-" are allowed when using --create-app.`,
+    );
+  }
+}
+
 /**
  * Remove stale Chrome/Chromium lock files from the profile directory.
  */
@@ -373,10 +381,17 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
   // `--create-app`: create a platform shortcut and exit without launching.
   if (process.argv.includes("--create-app")) {
-    const { createShortcut } = await import("./lib/shortcut.js");
-    const scriptPath = path.resolve(process.argv[1]);
-    const result = await createShortcut({ name, scriptPath, icon });
-    console.log(`Shortcut created: ${result}`);
+    try {
+      validateCreateAppName(name);
+      const { createShortcut } = await import("./lib/shortcut.js");
+      const scriptPath = path.resolve(process.argv[1]);
+      const result = await createShortcut({ name, scriptPath, icon });
+      console.log(`Shortcut created: ${result}`);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error(errorMessage);
+      process.exitCode = 1;
+    }
     return;
   }
 
