@@ -1,6 +1,6 @@
 # runapp
 
-Launch applications with background services, automatic cleanup when the browser closes, and optional system tray icon (Windows).
+Launch applications with background services, automatic cleanup when the browser closes.
 
 ## Install
 
@@ -15,7 +15,7 @@ import { launchApp } from "runapp";
 
 await launchApp({
   name: "MyApp",
-  preferBrowser: "chrome", // auto-detected; falls back silently if not found
+  preferBrowser: "chrome", // hard error if unsupported or not installed
   args: ["--app=http://localhost:3000"],
 
   commands: [
@@ -39,18 +39,18 @@ await launchApp({
 
 ## Options
 
-| Option          | Type    | Required | Description                                                                                               |
-| --------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------- |
-| `name`          | string  | ✓        | Application name; scripts with the same `name` share one launcher instance                                |
-| `executable`    | string  |          | Path to browser executable (auto-detected if omitted)                                                     |
-| `preferBrowser` | string  |          | Preferred browser name — substring match e.g. `"helium"`, `"chrome"`, `"edge"`                            |
-| `args`          | array   |          | Arguments to pass to browser                                                                              |
-| `profileDir`    | string  |          | Custom browser profile directory                                                                          |
-| `icon`          | string  |          | Path to `.ico` file for tray (Windows only)                                                               |
-| `commands`      | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance |
-| `retry`         | object  |          | Global retry policy for crashed background services (`maxCrashes`, `windowMs`, `restartDelayMs`)           |
-| `logsDir`       | string  |          | Log directory (omit to disable logging)                                                                   |
-| `debug`         | boolean |          | Log process tree (default: `false`)                                                                       |
+| Option          | Type    | Required | Description                                                                                                               |
+| --------------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `name`          | string  | ✓        | Application name; scripts with the same `name` share one launcher instance                                                |
+| `executable`    | string  |          | Path to browser executable (auto-detected if omitted)                                                                     |
+| `preferBrowser` | string  |          | Preferred browser name — substring match (hard error if unsupported or unavailable) e.g. `"helium"`, `"chrome"`, `"edge"` |
+| `args`          | array   |          | Arguments to pass to browser                                                                                              |
+| `profileDir`    | string  |          | Custom browser profile directory                                                                                          |
+| `icon`          | string  |          | Path to `.ico` file for tray (Windows only)                                                                               |
+| `commands`      | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance                 |
+| `retry`         | object  |          | Global retry policy for crashed background services (`maxCrashes`, `windowMs`, `restartDelayMs`)                          |
+| `logsDir`       | string  |          | Log directory (omit to disable logging)                                                                                   |
+| `debug`         | boolean |          | Log process tree (default: `false`)                                                                                       |
 
 ### Command Options
 
@@ -82,6 +82,7 @@ retry: {
 ```
 
 The retry policy is global per launcher instance (not per-command).
+It uses a fixed-window failure budget (`maxCrashes` within `windowMs`), not a sliding-window counter.
 
 ## Features
 
@@ -141,10 +142,10 @@ When `executable` is omitted, the launcher automatically scans for installed Chr
 
 Browsers are sorted by priority with stable channels first: Helium → Chrome → Edge → Brave → Vivaldi → Opera → Chromium → Opera GX → Arc, then channel builds (Chrome Canary/Beta/Dev, Edge Beta/Dev, Brave Beta/Nightly), then Ungoogled Chromium.
 
-`preferBrowser` performs a case-insensitive substring match on browser names. If the preferred browser is not found, the highest-priority available browser is used silently.
+`preferBrowser` performs a case-insensitive substring match on supported browser names. If the preferred browser is unsupported or not installed, launch fails with a clear error.
 
 ```javascript
-// Use Helium if installed, otherwise fall back to Chrome/Edge/Brave/etc.
+// Use Helium; fail fast if unavailable or unsupported.
 await launchApp({
   name: "Kanban",
   preferBrowser: "helium",
@@ -186,7 +187,7 @@ This lets multiple entry scripts share common services while keeping one shutdow
 ```javascript
 await launchApp({
   name: "Kanban",
-  preferBrowser: "helium", // tries Helium first, falls back silently
+  preferBrowser: "helium", // hard error if unavailable/unsupported
   args: ["--app=http://localhost:8765"],
 
   commands: [

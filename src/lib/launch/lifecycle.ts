@@ -1,6 +1,6 @@
 import path from "node:path";
 import { reportAndExit } from "./errors.js";
-import { validateCreateAppName } from "./profile.js";
+import { validateCreateAppName } from "./validation.js";
 
 interface ShortcutLifecycleInput {
   name: string;

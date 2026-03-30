@@ -5,22 +5,64 @@ export interface ResolveBrowserInput {
   preferBrowser?: string;
 }
 
+const SUPPORTED_BROWSER_KEYS = [
+  "helium",
+  "chrome canary",
+  "chrome beta",
+  "chrome dev",
+  "chrome",
+  "edge beta",
+  "edge dev",
+  "edge",
+  "brave nightly",
+  "brave beta",
+  "brave",
+  "vivaldi",
+  "opera gx",
+  "opera",
+  "ungoogled chromium",
+  "chromium",
+  "arc",
+];
+
+const SUPPORTED_BROWSERS_DISPLAY =
+  "Helium, Chrome (Stable/Canary/Beta/Dev), Edge (Stable/Beta/Dev), Brave (Stable/Beta/Nightly), Vivaldi, Opera, Opera GX, Chromium, Ungoogled Chromium, Arc";
+
+function supportedBrowsersMutedHint(): string {
+  return `\n\x1b[90mSupported browsers: ${SUPPORTED_BROWSERS_DISPLAY}\x1b[0m`;
+}
+
+function normalizeName(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function isSupportedBrowserName(value: string): boolean {
+  const normalized = normalizeName(value);
+  return SUPPORTED_BROWSER_KEYS.some((key) => normalized.includes(key));
+}
+
+function browserNameFromExecutablePath(executablePath: string): string {
+  const normalized = executablePath.replace(/\\/g, "/");
+  const base = normalized.split("/").pop() ?? executablePath;
+  return base.replace(/\.(exe|app|bin)$/i, "") || executablePath;
+}
+
+function isSupportedExecutablePath(executablePath: string): boolean {
+  const normalized = executablePath.replace(/\\/g, "/").toLowerCase();
+  return SUPPORTED_BROWSER_KEYS.some((key) => normalized.includes(key));
+}
+
+function unsupportedBrowserError(browserName: string): Error {
+  const display = browserName.trim() || "Provided";
+  return new Error(
+    `"${display}" browser is not supported.` + supportedBrowsersMutedHint(),
+  );
+}
+
 function isWindowsBinaryOnWSL(exe: string): boolean {
   if (process.platform !== "linux") return false;
   if (!exe) return false;
   return exe.startsWith("/mnt/") || exe.toLowerCase().endsWith(".exe");
-}
-
-function isZenName(value: string): boolean {
-  return /(^|\W)zen(\W|$)/i.test(value);
-}
-
-function isZenExecutablePath(exePath: string): boolean {
-  const normalized = exePath.replace(/\\/g, "/").toLowerCase();
-  return (
-    normalized.includes("/zen browser/") ||
-    /(^|\/)zen(-browser)?(\.exe)?$/.test(normalized)
-  );
 }
 
 export function buildBrowserArgs(
@@ -65,55 +107,54 @@ export function resolveBrowserExecutable({
   executable,
   preferBrowser,
 }: ResolveBrowserInput): string {
-  if (preferBrowser && isZenName(preferBrowser)) {
-    throw new Error(
-      "Zen Browser is not supported by runapp. " +
-        "Zen is Firefox-based, while runapp lifecycle monitoring requires Chromium CDP.",
-    );
+  if (preferBrowser && !isSupportedBrowserName(preferBrowser)) {
+    throw unsupportedBrowserError(preferBrowser);
   }
 
   let resolvedExecutable = executable;
-  if (!resolvedExecutable) {
-    const detectedBrowsers = detectBrowsers();
-    const zenDetected = detectedBrowsers.find((b) => isZenName(b.name));
-    if (zenDetected) {
-      throw new Error(
-        "Zen Browser was detected but is not supported by runapp. " +
-          "Zen is Firefox-based, while runapp lifecycle monitoring requires Chromium CDP.",
+  if (resolvedExecutable) {
+    if (!isSupportedExecutablePath(resolvedExecutable)) {
+      throw unsupportedBrowserError(
+        browserNameFromExecutablePath(resolvedExecutable),
       );
     }
-
-    if (!detectedBrowsers.length) {
-      throw new Error(
-        "No Chromium-based browser found. " +
-          "Install a supported browser (Chrome, Edge, Brave, Chromium, Arc, Helium, etc.) or set the `executable` option manually. " +
-          "You can also set `preferBrowser` to match the name of an installed browser.",
-      );
-    }
-
-    if (preferBrowser) {
-      const pref = preferBrowser.toLowerCase();
-      const preferred = detectedBrowsers.find((b) =>
-        b.name.toLowerCase().includes(pref)
-      );
-      if (preferred) {
-        resolvedExecutable = preferred.path;
-      }
-    }
-
-    if (!resolvedExecutable) {
-      resolvedExecutable = detectedBrowsers[0].path;
-    }
-
-    console.log(`Using browser: ${resolvedExecutable}`);
+    return resolvedExecutable;
   }
 
-  if (isZenExecutablePath(resolvedExecutable)) {
+  const detectedBrowsers = detectBrowsers();
+  const supportedBrowsers = detectedBrowsers.filter((browser) =>
+    isSupportedBrowserName(browser.name),
+  );
+
+  if (!supportedBrowsers.length) {
+    if (detectedBrowsers.length > 0) {
+      throw unsupportedBrowserError(detectedBrowsers[0].name);
+    }
     throw new Error(
-      "Zen Browser executable is not supported by runapp. " +
-        "Use a Chromium-based browser (Chrome, Edge, Brave, Chromium, Arc, Helium, etc.).",
+      "No supported Chromium browser found. " +
+        "Install a supported browser or set the `executable` option manually." +
+        supportedBrowsersMutedHint(),
     );
   }
+
+  if (preferBrowser) {
+    const pref = preferBrowser.toLowerCase();
+    const preferred = supportedBrowsers.find((b) =>
+      b.name.toLowerCase().includes(pref),
+    );
+    if (!preferred) {
+      throw new Error(
+        `"${preferBrowser}" browser was requested but is not installed on this system.`,
+      );
+    }
+    resolvedExecutable = preferred.path;
+  }
+
+  if (!resolvedExecutable) {
+    resolvedExecutable = supportedBrowsers[0].path;
+  }
+
+  console.log(`Using browser: ${resolvedExecutable}`);
 
   return resolvedExecutable;
 }
