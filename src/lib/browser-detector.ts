@@ -12,19 +12,31 @@ export interface BrowserInfo {
 
 // Priority order — lower index = higher priority
 
-const PRIORITY: Record<string, number> = {
-  Helium: 0,
-  Chrome: 1,
-  Edge: 2,
-  Brave: 3,
-  Vivaldi: 4,
-  Opera: 5,
-  Chromium: 6,
-};
+const PRIORITY: Array<{ key: string; order: number }> = [
+  // Specific channel names before generic names to avoid substring collisions.
+  { key: "Chrome Canary", order: 11 },
+  { key: "Chrome Beta", order: 12 },
+  { key: "Chrome Dev", order: 13 },
+  { key: "Edge Beta", order: 14 },
+  { key: "Edge Dev", order: 15 },
+  { key: "Brave Beta", order: 16 },
+  { key: "Brave Nightly", order: 17 },
+  { key: "Opera GX", order: 7 },
+  { key: "Ungoogled Chromium", order: 18 },
+  // Stable/default priority order.
+  { key: "Helium", order: 0 },
+  { key: "Chrome", order: 1 },
+  { key: "Edge", order: 2 },
+  { key: "Brave", order: 3 },
+  { key: "Vivaldi", order: 4 },
+  { key: "Opera", order: 5 },
+  { key: "Chromium", order: 6 },
+  { key: "Arc", order: 8 },
+];
 
 function priorityOf(name: string): number {
-  for (const [key, val] of Object.entries(PRIORITY)) {
-    if (name.toLowerCase().includes(key.toLowerCase())) return val;
+  for (const { key, order } of PRIORITY) {
+    if (name.toLowerCase().includes(key.toLowerCase())) return order;
   }
   return 99;
 }
@@ -157,21 +169,39 @@ function filesystemScanWindows(folders: WindowsFolders): BrowserInfo[] {
   const candidates: Array<Candidate | false> = [
     // %LOCALAPPDATA% — per-user installs
     L ? { name: "Helium",        rel: "imput\\Helium\\Application\\chrome.exe",               base: L   } : false,
+    L ? { name: "Arc",           rel: "Programs\\Arc\\Arc.exe",                                 base: L   } : false,
     L ? { name: "Chrome",        rel: "Google\\Chrome\\Application\\chrome.exe",              base: L   } : false,
     L ? { name: "Chrome Canary", rel: "Google\\Chrome SxS\\Application\\chrome.exe",          base: L   } : false,
+    L ? { name: "Chrome Beta",   rel: "Google\\Chrome Beta\\Application\\chrome.exe",         base: L   } : false,
+    L ? { name: "Chrome Dev",    rel: "Google\\Chrome Dev\\Application\\chrome.exe",          base: L   } : false,
     L ? { name: "Chromium",      rel: "Chromium\\Application\\chrome.exe",                    base: L   } : false,
+    L ? { name: "Ungoogled Chromium", rel: "Programs\\Ungoogled Chromium\\chrome.exe",         base: L   } : false,
     L ? { name: "Brave",         rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe", base: L   } : false,
+    L ? { name: "Brave Beta",    rel: "BraveSoftware\\Brave-Browser-Beta\\Application\\brave.exe", base: L } : false,
+    L ? { name: "Brave Nightly", rel: "BraveSoftware\\Brave-Browser-Nightly\\Application\\brave.exe", base: L } : false,
     L ? { name: "Vivaldi",       rel: "Vivaldi\\Application\\vivaldi.exe",                    base: L   } : false,
     L ? { name: "Opera",         rel: "Programs\\Opera\\opera.exe",                           base: L   } : false,
     L ? { name: "Opera GX",      rel: "Programs\\Opera GX\\opera.exe",                        base: L   } : false,
     // %PROGRAMFILES(X86)% — machine-wide 32-bit installs
     PF86 ? { name: "Edge",   rel: "Microsoft\\Edge\\Application\\msedge.exe",                base: PF86 } : false,
+    PF86 ? { name: "Edge Beta", rel: "Microsoft\\Edge Beta\\Application\\msedge.exe",         base: PF86 } : false,
+    PF86 ? { name: "Edge Dev",  rel: "Microsoft\\Edge Dev\\Application\\msedge.exe",          base: PF86 } : false,
     PF86 ? { name: "Chrome", rel: "Google\\Chrome\\Application\\chrome.exe",                 base: PF86 } : false,
+    PF86 ? { name: "Chrome Beta", rel: "Google\\Chrome Beta\\Application\\chrome.exe",        base: PF86 } : false,
+    PF86 ? { name: "Chrome Dev",  rel: "Google\\Chrome Dev\\Application\\chrome.exe",         base: PF86 } : false,
     PF86 ? { name: "Brave",  rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",    base: PF86 } : false,
+    PF86 ? { name: "Brave Beta", rel: "BraveSoftware\\Brave-Browser-Beta\\Application\\brave.exe", base: PF86 } : false,
+    PF86 ? { name: "Brave Nightly", rel: "BraveSoftware\\Brave-Browser-Nightly\\Application\\brave.exe", base: PF86 } : false,
     // %PROGRAMFILES% — machine-wide 64-bit installs
     PF ? { name: "Chrome", rel: "Google\\Chrome\\Application\\chrome.exe",                   base: PF  } : false,
+    PF ? { name: "Chrome Beta", rel: "Google\\Chrome Beta\\Application\\chrome.exe",          base: PF  } : false,
+    PF ? { name: "Chrome Dev", rel: "Google\\Chrome Dev\\Application\\chrome.exe",            base: PF  } : false,
     PF ? { name: "Edge",   rel: "Microsoft\\Edge\\Application\\msedge.exe",                  base: PF  } : false,
+    PF ? { name: "Edge Beta", rel: "Microsoft\\Edge Beta\\Application\\msedge.exe",           base: PF  } : false,
+    PF ? { name: "Edge Dev", rel: "Microsoft\\Edge Dev\\Application\\msedge.exe",             base: PF  } : false,
     PF ? { name: "Brave",  rel: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",      base: PF  } : false,
+    PF ? { name: "Brave Beta", rel: "BraveSoftware\\Brave-Browser-Beta\\Application\\brave.exe", base: PF } : false,
+    PF ? { name: "Brave Nightly", rel: "BraveSoftware\\Brave-Browser-Nightly\\Application\\brave.exe", base: PF } : false,
   ];
 
   const found: BrowserInfo[] = [];
@@ -255,14 +285,22 @@ function registryScanWindows(): BrowserInfo[] {
     }
 
     let name = regName;
-    if (/google.chrome.canary/i.test(regName)) name = "Chrome Canary";
-    else if (/google.chrome/i.test(regName)) name = "Chrome";
+    if (/google\.chrome\.canary/i.test(regName)) name = "Chrome Canary";
+    else if (/google\.chrome\.beta/i.test(regName)) name = "Chrome Beta";
+    else if (/google\.chrome\.dev/i.test(regName)) name = "Chrome Dev";
+    else if (/google\.chrome/i.test(regName)) name = "Chrome";
+    else if (/ungoogled/i.test(regName)) name = "Ungoogled Chromium";
     else if (/chromium/i.test(regName)) name = "Chromium";
+    else if (/brave.*nightly/i.test(regName)) name = "Brave Nightly";
+    else if (/brave.*beta/i.test(regName)) name = "Brave Beta";
     else if (/brave/i.test(regName)) name = "Brave";
     else if (/vivaldi/i.test(regName)) name = "Vivaldi";
     else if (/opera.gx/i.test(regName)) name = "Opera GX";
     else if (/opera/i.test(regName)) name = "Opera";
-    else if (/microsoft.edge/i.test(regName) || /msedge/i.test(regName)) name = "Edge";
+    else if (/microsoft\.edge\.beta/i.test(regName) || /msedgebeta/i.test(regName)) name = "Edge Beta";
+    else if (/microsoft\.edge\.dev/i.test(regName) || /msedgedev/i.test(regName)) name = "Edge Dev";
+    else if (/microsoft\.edge/i.test(regName) || /msedge/i.test(regName)) name = "Edge";
+    else if (/arc/i.test(regName)) name = "Arc";
     else if (/helium/i.test(regName)) name = "Helium";
 
     if (name === "Opera GX" && lowerRaw.endsWith("launcher.exe")) continue;
@@ -285,10 +323,18 @@ function registryScanWindows(): BrowserInfo[] {
 function whereExeFallback(): BrowserInfo[] {
   const candidates = [
     { exe: "chrome.exe",   name: "Chrome"  },
+    { exe: "arc.exe",      name: "Arc"     },
     { exe: "msedge.exe",   name: "Edge"    },
+    { exe: "msedgebeta.exe", name: "Edge Beta" },
+    { exe: "msedgedev.exe",  name: "Edge Dev"  },
     { exe: "brave.exe",    name: "Brave"   },
+    { exe: "chrome-beta.exe", name: "Chrome Beta" },
+    { exe: "chrome-dev.exe", name: "Chrome Dev" },
+    { exe: "brave-beta.exe", name: "Brave Beta" },
+    { exe: "brave-nightly.exe", name: "Brave Nightly" },
     { exe: "vivaldi.exe",  name: "Vivaldi" },
     { exe: "opera.exe",    name: "Opera"   },
+    { exe: "ungoogled-chromium.exe", name: "Ungoogled Chromium" },
   ];
 
   const found: BrowserInfo[] = [];
@@ -350,11 +396,20 @@ function findMacOS(): BrowserInfo[] {
   const home = os.homedir();
 
   const knownApps: MacAppEntry[] = [
+    { name: "Helium",        app: "Helium",               exe: "Helium"              },
+    { name: "Arc",           app: "Arc",                  exe: "Arc"                 },
     { name: "Chrome",        app: "Google Chrome",        exe: "Google Chrome"        },
     { name: "Chrome Canary", app: "Google Chrome Canary", exe: "Google Chrome Canary" },
+    { name: "Chrome Beta",   app: "Google Chrome Beta",   exe: "Google Chrome Beta"   },
+    { name: "Chrome Dev",    app: "Google Chrome Dev",    exe: "Google Chrome Dev"    },
     { name: "Chromium",      app: "Chromium",             exe: "Chromium"             },
+    { name: "Ungoogled Chromium", app: "Ungoogled Chromium", exe: "Ungoogled Chromium" },
     { name: "Edge",          app: "Microsoft Edge",       exe: "Microsoft Edge"       },
+    { name: "Edge Beta",     app: "Microsoft Edge Beta",  exe: "Microsoft Edge Beta"  },
+    { name: "Edge Dev",      app: "Microsoft Edge Dev",   exe: "Microsoft Edge Dev"   },
     { name: "Brave",         app: "Brave Browser",        exe: "Brave Browser"        },
+    { name: "Brave Beta",    app: "Brave Browser Beta",   exe: "Brave Browser Beta"   },
+    { name: "Brave Nightly", app: "Brave Browser Nightly", exe: "Brave Browser Nightly" },
     { name: "Vivaldi",       app: "Vivaldi",              exe: "Vivaldi"              },
     { name: "Opera",         app: "Opera",                exe: "Opera"                },
     { name: "Opera GX",      app: "Opera GX",             exe: "Opera GX"             },
@@ -375,11 +430,19 @@ function findMacOS(): BrowserInfo[] {
   const foundNames = new Set(found.map((b) => b.name));
 
   const bundleIds: MacBundleEntry[] = [
+    { id: "company.thebrowser.Browser", name: "Arc", exe: "Arc" },
     { id: "com.google.Chrome",         name: "Chrome",        exe: "Google Chrome"        },
     { id: "com.google.Chrome.canary",  name: "Chrome Canary", exe: "Google Chrome Canary" },
+    { id: "com.google.Chrome.beta",    name: "Chrome Beta",   exe: "Google Chrome Beta"   },
+    { id: "com.google.Chrome.dev",     name: "Chrome Dev",    exe: "Google Chrome Dev"    },
     { id: "org.chromium.Chromium",     name: "Chromium",      exe: "Chromium"             },
+    { id: "org.chromium.ungoogled",    name: "Ungoogled Chromium", exe: "Ungoogled Chromium" },
     { id: "com.microsoft.edgemac",     name: "Edge",          exe: "Microsoft Edge"       },
+    { id: "com.microsoft.edgemac.Beta", name: "Edge Beta",    exe: "Microsoft Edge Beta"  },
+    { id: "com.microsoft.edgemac.Dev", name: "Edge Dev",      exe: "Microsoft Edge Dev"   },
     { id: "com.brave.Browser",         name: "Brave",         exe: "Brave Browser"        },
+    { id: "com.brave.Browser.beta",    name: "Brave Beta",    exe: "Brave Browser Beta"   },
+    { id: "com.brave.Browser.nightly", name: "Brave Nightly", exe: "Brave Browser Nightly" },
     { id: "com.vivaldi.Vivaldi",       name: "Vivaldi",       exe: "Vivaldi"              },
     { id: "com.operasoftware.Opera",   name: "Opera",         exe: "Opera"                },
     { id: "com.operasoftware.OperaGX", name: "Opera GX",      exe: "Opera GX"             },
@@ -424,7 +487,7 @@ function findLinux(): BrowserInfo[] {
   ];
 
   const chromiumExePattern =
-    /google-chrome|chromium|brave|vivaldi|opera|microsoft-edge/i;
+    /google-chrome|chromium|ungoogled-chromium|brave|vivaldi|opera|microsoft-edge|arc|helium/i;
 
   for (const dir of desktopDirs) {
     if (!exists(dir)) continue;
@@ -462,11 +525,20 @@ function findLinux(): BrowserInfo[] {
         if (!exists(exe)) continue;
 
         let name = "Chromium";
-        if (/google-chrome/i.test(exe)) name = "Chrome";
+        if (/google-chrome-beta/i.test(exe)) name = "Chrome Beta";
+        else if (/google-chrome-unstable/i.test(exe)) name = "Chrome Dev";
+        else if (/google-chrome/i.test(exe)) name = "Chrome";
+        else if (/brave.*nightly/i.test(exe)) name = "Brave Nightly";
+        else if (/brave.*beta/i.test(exe)) name = "Brave Beta";
         else if (/brave/i.test(exe)) name = "Brave";
         else if (/vivaldi/i.test(exe)) name = "Vivaldi";
         else if (/opera/i.test(exe)) name = "Opera";
+        else if (/microsoft-edge-beta/i.test(exe)) name = "Edge Beta";
+        else if (/microsoft-edge-dev/i.test(exe)) name = "Edge Dev";
         else if (/microsoft-edge/i.test(exe)) name = "Edge";
+        else if (/ungoogled-chromium/i.test(exe)) name = "Ungoogled Chromium";
+        else if (/arc/i.test(exe)) name = "Arc";
+        else if (/helium/i.test(exe)) name = "Helium";
 
         found.push({ name, path: exe });
       } catch {
@@ -479,12 +551,23 @@ function findLinux(): BrowserInfo[] {
   const candidates = [
     { exe: "google-chrome-stable", name: "Chrome"   },
     { exe: "google-chrome",        name: "Chrome"   },
+    { exe: "google-chrome-beta",   name: "Chrome Beta" },
+    { exe: "google-chrome-unstable", name: "Chrome Dev" },
     { exe: "chromium-browser",     name: "Chromium" },
     { exe: "chromium",             name: "Chromium" },
+    { exe: "ungoogled-chromium",   name: "Ungoogled Chromium" },
     { exe: "brave-browser",        name: "Brave"    },
+    { exe: "brave-browser-beta",   name: "Brave Beta" },
+    { exe: "brave-browser-nightly", name: "Brave Nightly" },
     { exe: "microsoft-edge",       name: "Edge"     },
+    { exe: "microsoft-edge-beta",  name: "Edge Beta" },
+    { exe: "microsoft-edge-dev",   name: "Edge Dev" },
     { exe: "vivaldi",              name: "Vivaldi"  },
     { exe: "opera",                name: "Opera"    },
+    { exe: "arc",                  name: "Arc"      },
+    { exe: "arc-browser",          name: "Arc"      },
+    { exe: "helium",               name: "Helium"   },
+    { exe: "helium-browser",       name: "Helium"   },
   ];
 
   for (const { exe, name } of candidates) {

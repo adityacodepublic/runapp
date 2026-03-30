@@ -4,7 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CDPMonitor } from "./lib/cdp-monitor.js";
-import { detectBrowsers } from "./lib/browser-detector.js";
+import {
+  buildBrowserArgs,
+  resolveBrowserExecutable,
+} from "./lib/launch/browser.js";
+import { reportAndExit } from "./lib/launch/errors.js";
+import { handleShortcutLifecycle } from "./lib/launch/lifecycle.js";
+import { cleanStaleLocks, ensureProfileDir } from "./lib/launch/profile.js";
 import {
   sendInstanceRequest,
   startInstanceServer,
@@ -128,101 +134,6 @@ export interface LaunchAppOptions {
 }
 
 // Internal helpers
-
-function validateCreateAppName(name: string): void {
-  if (!/^[A-Za-z0-9_-]+$/.test(name)) {
-    throw new Error(
-      `Invalid app name "${name}": only letters, numbers, "_" and "-" are allowed when using --create-app.`,
-    );
-  }
-}
-
-/**
- * Remove stale Chrome/Chromium lock files from the profile directory.
- */
-function cleanStaleLocks(profileDir: string): void {
-  for (const lockName of ["SingletonLock", "lockfile", "DevToolsActivePort"]) {
-    const lockPath = path.join(profileDir, lockName);
-    try {
-      fs.unlinkSync(lockPath);
-    } catch {
-      // Ignore failures — file missing or cannot be removed.
-    }
-  }
-}
-
-/**
- * Ensure the profile directory exists, creating it if needed.
- */
-function ensureProfileDir(profileDir: string): void {
-  if (!fs.existsSync(profileDir)) {
-    fs.mkdirSync(profileDir, { recursive: true });
-  }
-}
-
-/**
- * Return true when running inside WSL and the browser executable is a native
- * Windows binary (path under /mnt/ or ending in .exe).
- */
-function isWindowsBinaryOnWSL(exe: string): boolean {
-  if (process.platform !== "linux") return false;
-  if (!exe) return false;
-  return exe.startsWith("/mnt/") || exe.toLowerCase().endsWith(".exe");
-}
-
-function isZenName(value: string): boolean {
-  return /(^|\W)zen(\W|$)/i.test(value);
-}
-
-function isZenExecutablePath(exePath: string): boolean {
-  const normalized = exePath.replace(/\\/g, "/").toLowerCase();
-  return (
-    normalized.includes("/zen browser/") ||
-    /(^|\/)zen(-browser)?(\.exe)?$/.test(normalized)
-  );
-}
-
-/**
- * Build the list of browser arguments, injecting CDP and profile dir flags
- * only if the caller hasn't already provided them.
- */
-function buildBrowserArgs(
-  userArgs: string[],
-  profileDir: string,
-  exe: string,
-): string[] {
-  const args = [...userArgs];
-  const hasDebugPort = args.some((a) =>
-    a.startsWith("--remote-debugging-port"),
-  );
-  const hasUserDataDir = args.some((a) => a.startsWith("--user-data-dir"));
-  const hasEnableLogging = args.some((a) => a.startsWith("--enable-logging"));
-  const hasNoSandbox = args.some((a) => a === "--no-sandbox");
-
-  if (!hasDebugPort) {
-    args.push("--remote-debugging-port=0");
-  }
-  if (!hasUserDataDir) {
-    args.push(`--user-data-dir=${profileDir}`);
-  }
-  if (!hasEnableLogging) {
-    args.push("--enable-logging=stderr");
-  }
-
-  if (!args.includes("--no-first-run")) {
-    args.push("--no-first-run");
-  }
-  if (!args.includes("--no-default-browser-check")) {
-    args.push("--no-default-browser-check");
-  }
-
-  if (!hasNoSandbox && isWindowsBinaryOnWSL(exe)) {
-    args.push("--no-sandbox");
-    args.push("--disable-dev-shm-usage");
-  }
-
-  return args;
-}
 
 interface RuntimeCommand {
   config: CommandConfig;
@@ -612,122 +523,27 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     commands = normalizeCommandList(commandsInput, "commands");
     retryPolicy = validateRetryOptions(retryInput);
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error(errorMessage);
-    process.exitCode = 1;
+    reportAndExit(error);
     return;
   }
 
-  // `--create-app`: create a platform shortcut artifact and exit without
-  // launching. Registration is handled by `--register-app`.
-  if (process.argv.includes("--create-app")) {
-    try {
-      validateCreateAppName(name);
-      const { createShortcut } = await import("./lib/shortcut.js");
-      const scriptPath = path.resolve(process.argv[1]);
-      const shortcutPath = await createShortcut({ name, scriptPath, icon });
-      console.log(`Shortcut created: ${shortcutPath}`);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.error(errorMessage);
-      process.exitCode = 1;
-    }
-    return;
-  }
-
-  // `--register-app`: recreate platform shortcut artifacts, register them
-  // per-user, and exit without launching.
-  if (process.argv.includes("--register-app")) {
-    try {
-      validateCreateAppName(name);
-      const { createShortcut, registerShortcut } = await import(
-        "./lib/shortcut.js"
-      );
-      const scriptPath = path.resolve(process.argv[1]);
-      const shortcutPath = await createShortcut({ name, scriptPath, icon });
-      console.log(`Shortcut recreated: ${shortcutPath}`);
-
-      const registeredPath = await registerShortcut({
-        name,
-        shortcutPath,
-      });
-      console.log(`App registered (per-user): ${registeredPath}`);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.error(errorMessage);
-      process.exitCode = 1;
-    }
-    return;
-  }
-
-  // `--unregister-app`: remove per-user OS app registration and exit.
-  // Local shortcut artifacts next to the script are preserved.
-  if (process.argv.includes("--unregister-app")) {
-    try {
-      validateCreateAppName(name);
-      const { unregisterShortcut } = await import("./lib/shortcut.js");
-      const result = await unregisterShortcut({ name });
-      if (result.removed) {
-        console.log(`App unregistered (per-user): ${result.path}`);
-      } else {
-        console.log(`No registered app entry found: ${result.path}`);
-      }
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.error(errorMessage);
-      process.exitCode = 1;
-    }
+  // Lifecycle commands run as standalone actions and exit.
+  const handledLifecycle = await handleShortcutLifecycle({
+    name,
+    icon,
+    argv: process.argv,
+  });
+  if (handledLifecycle) {
     return;
   }
 
   // Resolve browser executable — auto-detect if not provided
-  let resolvedExecutable = executable;
-  if (preferBrowser && isZenName(preferBrowser)) {
-    throw new Error(
-      "Zen Browser is not supported by runapp. " +
-        "Zen is Firefox-based, while runapp lifecycle monitoring requires Chromium CDP.",
-    );
-  }
-  if (!resolvedExecutable) {
-    const detectedBrowsers = detectBrowsers();
-    const zenDetected = detectedBrowsers.find((b) => isZenName(b.name));
-    if (zenDetected) {
-      throw new Error(
-        "Zen Browser was detected but is not supported by runapp. " +
-          "Zen is Firefox-based, while runapp lifecycle monitoring requires Chromium CDP.",
-      );
-    }
-
-    if (!detectedBrowsers.length) {
-      throw new Error(
-        "No Chromium-based browser found. " +
-          "Install a supported browser (Chrome, Edge, Brave, Chromium, Arc, Helium, etc.) or set the `executable` option manually. " +
-          "You can also set `preferBrowser` to match the name of an installed browser.",
-      );
-    }
-
-    if (preferBrowser) {
-      const pref = preferBrowser.toLowerCase();
-      const preferred = detectedBrowsers.find((b) =>
-        b.name.toLowerCase().includes(pref)
-      );
-      if (preferred) {
-        resolvedExecutable = preferred.path;
-      }
-    }
-
-    if (!resolvedExecutable) {
-      resolvedExecutable = detectedBrowsers[0].path;
-    }
-
-    console.log(`Using browser: ${resolvedExecutable}`);
-  }
-
-  if (isZenExecutablePath(resolvedExecutable)) {
-    throw new Error(
-      "Zen Browser executable is not supported by runapp. " +
-        "Use a Chromium-based browser (Chrome, Edge, Brave, Chromium, Arc, Helium, etc.).",
-    );
+  let resolvedExecutable: string;
+  try {
+    resolvedExecutable = resolveBrowserExecutable({ executable, preferBrowser });
+  } catch (error) {
+    reportAndExit(error);
+    return;
   }
 
   // Generate mutex name if not provided
