@@ -48,6 +48,7 @@ await launchApp({
 | `profileDir`    | string  |          | Custom browser profile directory                                                                          |
 | `icon`          | string  |          | Path to `.ico` file for tray (Windows only)                                                               |
 | `commands`      | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance |
+| `retry`         | object  |          | Global retry policy for crashed background services (`maxCrashes`, `windowMs`, `restartDelayMs`)           |
 | `logsDir`       | string  |          | Log directory (omit to disable logging)                                                                   |
 | `debug`         | boolean |          | Log process tree (default: `false`)                                                                       |
 
@@ -70,10 +71,22 @@ await launchApp({
 
 For shared-name multi-script setups, prefer defining `portCheck` on each command. Duplicate launch reconciliation uses `portCheck.url` as the primary command identity (fallback: `path + command/cmd+args + env`).
 
+### Retry Options
+
+```javascript
+retry: {
+  maxCrashes: 10,      // optional, default 10
+  windowMs: 60000,     // optional, default 60000
+  restartDelayMs: 1000 // optional, default 1000
+}
+```
+
+The retry policy is global per launcher instance (not per-command).
+
 ## Features
 
 - ✓ **Cross-platform** - Windows, Linux, macOS
-- ✓ **Browser auto-detection** - Finds Chrome, Edge, Brave, Vivaldi, Opera, Helium automatically
+- ✓ **Browser auto-detection** - Finds Helium, Chrome family (stable/canary/beta/dev), Edge family (stable/beta/dev), Brave family (stable/beta/nightly), Vivaldi, Opera, Chromium, Arc, and Ungoogled Chromium
 - ✓ **Single instance** - Uses mutex to prevent duplicates
 - ✓ **Shared commands across duplicate launches** - second launch with same `name` asks the running instance to ensure missing `commands`
 - ✓ **Sequential startup** - Commands start one after another
@@ -126,7 +139,7 @@ When `executable` is omitted, the launcher automatically scans for installed Chr
 - **macOS**: known `.app` paths in `/Applications` and `~/Applications`, then Spotlight (`mdfind`) fallback
 - **Linux**: `.desktop` file scan in `/usr/share/applications` and `~/.local/share/applications`, then `which` fallback
 
-Browsers are sorted by priority: Helium → Chrome → Edge → Brave → Vivaldi → Opera → Chromium.
+Browsers are sorted by priority with stable channels first: Helium → Chrome → Edge → Brave → Vivaldi → Opera → Chromium → Opera GX → Arc, then channel builds (Chrome Canary/Beta/Dev, Edge Beta/Dev, Brave Beta/Nightly), then Ungoogled Chromium.
 
 `preferBrowser` performs a case-insensitive substring match on browser names. If the preferred browser is not found, the highest-priority available browser is used silently.
 

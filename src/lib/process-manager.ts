@@ -16,6 +16,21 @@ export interface PortCheck {
   timeout?: number;
 }
 
+export interface RetryPolicy {
+  /** Max crashes allowed inside `windowMs` before retries stop. */
+  maxCrashes: number;
+  /** Sliding stability window used for crash budget reset. */
+  windowMs: number;
+  /** Delay before attempting a restart after crash. */
+  restartDelayMs: number;
+}
+
+const DEFAULT_RETRY_POLICY: RetryPolicy = {
+  maxCrashes: 10,
+  windowMs: 60_000,
+  restartDelayMs: 1_000,
+};
+
 /** Structured form: explicit cmd + args array. */
 interface ProcessConfigBase {
   identityKey: string;
@@ -58,8 +73,8 @@ interface RetryState {
   /** Crash timestamps within the current window. */
   crashTimestamps: number[];
   /**
-   * Start of the current 60 s budget window.
-   * Resets to `now` whenever the process has been stable for >= RETRY_WINDOW_MS.
+   * Start of the current retry budget window.
+   * Resets to `now` whenever the process has been stable for >= windowMs.
    */
   windowStart: number;
   /** True while a restart is already scheduled — prevents duplicate restart chains. */
@@ -67,10 +82,6 @@ interface RetryState {
   /** The currently active child process — exit events from stale children are ignored. */
   activeChild: ChildProcess | null;
 }
-
-const RETRY_MAX = 10;
-const RETRY_WINDOW_MS = 60_000;
-const RETRY_BACKOFF_MS = 1_000;
 
 interface ExecResult {
   error: Error | null;
@@ -86,11 +97,13 @@ export class ProcessManager {
   private logsDir: string | undefined;
   private processes: ManagedProcess[] = [];
   private retryStates = new Map<string, RetryState>();
+  private retryPolicy: RetryPolicy;
   // True during stopAll() so exit listeners skip retry logic.
   private stopping = false;
 
-  constructor(logsDir?: string) {
+  constructor(logsDir?: string, retryPolicy?: RetryPolicy) {
     this.logsDir = logsDir;
+    this.retryPolicy = retryPolicy ?? DEFAULT_RETRY_POLICY;
     if (logsDir) {
       this.ensureDir();
     }
@@ -276,7 +289,7 @@ export class ProcessManager {
 
   /**
    * Start a process and restart it on crashes according to a retry budget.
-   * Budget: RETRY_MAX restarts per RETRY_WINDOW_MS. Window resets after stability.
+   * Budget: maxCrashes restarts per windowMs. Window resets after stability.
    * When exhausted, `onExhausted(displayLabel)` is called. Port checks delay restarts.
    */
   startWithRetry(
@@ -314,11 +327,12 @@ export class ProcessManager {
         // Re-entrancy guard — one restart chain at a time
         if (state.retrying) return;
 
+        const { maxCrashes, windowMs, restartDelayMs } = this.retryPolicy;
         const crashTime = Date.now();
         const elapsed = crashTime - state.windowStart;
 
-        // Stability-reset: if stable for >= RETRY_WINDOW_MS, reset the budget.
-        if (elapsed >= RETRY_WINDOW_MS) {
+        // Stability-reset: if stable for >= windowMs, reset the budget.
+        if (elapsed >= windowMs) {
           state.crashTimestamps = [];
           state.windowStart = crashTime;
         }
@@ -329,23 +343,23 @@ export class ProcessManager {
         if (error) {
           console.error(
             `[${config.displayLabel}] process spawn error (${error.message}). ` +
-              `Crash ${attempts}/${RETRY_MAX} in current window.`,
+              `Crash ${attempts}/${maxCrashes} in current window.`,
           );
         } else {
           console.error(
             `[${config.displayLabel}] process exited (code=${code ?? "null"}, signal=${signal ?? "null"}). ` +
-              `Crash ${attempts}/${RETRY_MAX} in current window.`,
+              `Crash ${attempts}/${maxCrashes} in current window.`,
           );
         }
 
-        if (attempts >= RETRY_MAX) {
+        if (attempts >= maxCrashes) {
           onExhausted(config.displayLabel);
           return;
         }
 
         state.retrying = true;
         console.log(
-          `[${config.displayLabel}] Restarting in ${RETRY_BACKOFF_MS}ms...`,
+          `[${config.displayLabel}] Restarting in ${restartDelayMs}ms...`,
         );
 
         setTimeout(() => {
@@ -380,7 +394,7 @@ export class ProcessManager {
             // the exit handler before this restart chain is fully complete.
             setTimeout(() => {
               state.retrying = false;
-            }, RETRY_BACKOFF_MS);
+            }, restartDelayMs);
 
             // If there is a portCheck, wait for the port to become ready in the
             // background — purely informational, does not affect the retrying flag.
@@ -409,7 +423,7 @@ export class ProcessManager {
             );
             state.retrying = false;
           });
-        }, RETRY_BACKOFF_MS);
+        }, restartDelayMs);
       };
 
       child.once("exit", (code, signal) => {

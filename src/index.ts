@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CDPMonitor } from "./lib/cdp-monitor.js";
-import { findBrowser } from "./lib/browser-detector.js";
+import { detectBrowsers } from "./lib/browser-detector.js";
 import {
   sendInstanceRequest,
   startInstanceServer,
@@ -13,6 +13,7 @@ import {
 import { showNotification } from "./lib/notify.js";
 import { ProcessManager } from "./lib/process-manager.js";
 import type { PortCheck as _PortCheck } from "./lib/process-manager.js";
+import type { RetryPolicy } from "./lib/process-manager.js";
 import { SingleInstanceGuard } from "./lib/single-instance.js";
 
 // Public types — re-exported so callers get them from the main entry point
@@ -28,6 +29,21 @@ export { detectBrowsers, findBrowser } from "./lib/browser-detector.js";
 export type { PortCheck } from "./lib/process-manager.js";
 
 type PortCheck = _PortCheck;
+
+export interface RetryOptions {
+  /** Max crashes allowed inside `windowMs` before retries stop (default: `10`). */
+  maxCrashes?: number;
+  /** Window used for crash budget reset in ms (default: `60000`). */
+  windowMs?: number;
+  /** Delay before restart attempt after crash in ms (default: `1000`). */
+  restartDelayMs?: number;
+}
+
+const DEFAULT_RETRY_OPTIONS: RetryPolicy = {
+  maxCrashes: 10,
+  windowMs: 60_000,
+  restartDelayMs: 1_000,
+};
 
 /**
  * A background service to start before the browser is opened.
@@ -97,6 +113,8 @@ export interface LaunchAppOptions {
   icon?: string;
   /** Background services to start before the browser is opened. */
   commands?: CommandConfig[];
+  /** Retry policy for crashed background services. */
+  retry?: RetryOptions;
   /** Directory where per-process log files are written. Omit to disable logging. */
   logsDir?: string;
   /** Log additional CDP and process-tree info (default: `false`). */
@@ -150,6 +168,18 @@ function isWindowsBinaryOnWSL(exe: string): boolean {
   if (process.platform !== "linux") return false;
   if (!exe) return false;
   return exe.startsWith("/mnt/") || exe.toLowerCase().endsWith(".exe");
+}
+
+function isZenName(value: string): boolean {
+  return /(^|\W)zen(\W|$)/i.test(value);
+}
+
+function isZenExecutablePath(exePath: string): boolean {
+  const normalized = exePath.replace(/\\/g, "/").toLowerCase();
+  return (
+    normalized.includes("/zen browser/") ||
+    /(^|\/)zen(-browser)?(\.exe)?$/.test(normalized)
+  );
 }
 
 /**
@@ -404,6 +434,65 @@ function parseIPCCommand(value: unknown, index: number): RuntimeCommand {
   return toRuntimeCommand(command, index);
 }
 
+function validateRetryOptions(retryValue: unknown): RetryPolicy {
+  if (retryValue === undefined) {
+    return { ...DEFAULT_RETRY_OPTIONS };
+  }
+
+  if (!isRecord(retryValue)) {
+    throw new Error("retry must be an object.");
+  }
+
+  const allowedKeys = new Set(["maxCrashes", "windowMs", "restartDelayMs"]);
+  for (const key of Object.keys(retryValue)) {
+    if (!allowedKeys.has(key)) {
+      throw new Error(
+        `retry: unexpected field '${key}'. Allowed fields: maxCrashes, windowMs, restartDelayMs.`,
+      );
+    }
+  }
+
+  const resolved: RetryPolicy = { ...DEFAULT_RETRY_OPTIONS };
+
+  const maxCrashesRaw = retryValue.maxCrashes;
+  if (maxCrashesRaw !== undefined) {
+    if (
+      typeof maxCrashesRaw !== "number" ||
+      !Number.isFinite(maxCrashesRaw) ||
+      maxCrashesRaw <= 0
+    ) {
+      throw new Error("retry.maxCrashes must be a positive number.");
+    }
+    resolved.maxCrashes = maxCrashesRaw;
+  }
+
+  const windowMsRaw = retryValue.windowMs;
+  if (windowMsRaw !== undefined) {
+    if (
+      typeof windowMsRaw !== "number" ||
+      !Number.isFinite(windowMsRaw) ||
+      windowMsRaw <= 0
+    ) {
+      throw new Error("retry.windowMs must be a positive number.");
+    }
+    resolved.windowMs = windowMsRaw;
+  }
+
+  const restartDelayMsRaw = retryValue.restartDelayMs;
+  if (restartDelayMsRaw !== undefined) {
+    if (
+      typeof restartDelayMsRaw !== "number" ||
+      !Number.isFinite(restartDelayMsRaw) ||
+      restartDelayMsRaw <= 0
+    ) {
+      throw new Error("retry.restartDelayMs must be a positive number.");
+    }
+    resolved.restartDelayMs = restartDelayMsRaw;
+  }
+
+  return resolved;
+}
+
 function classifyEnsureActionableError(errorMessage: string): string | null {
   const msg = errorMessage.toLowerCase();
 
@@ -507,6 +596,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     profileDir: customProfileDir,
     icon,
     commands: commandsInput = [],
+    retry: retryInput,
     logsDir,
     debug = false,
     onReady,
@@ -517,8 +607,10 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   // Validate command configs early so all modes (including create/register/
   // unregister shortcut flows) report config errors consistently.
   let commands: RuntimeCommand[];
+  let retryPolicy: RetryPolicy;
   try {
     commands = normalizeCommandList(commandsInput, "commands");
+    retryPolicy = validateRetryOptions(retryInput);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error(errorMessage);
@@ -590,17 +682,52 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
   // Resolve browser executable — auto-detect if not provided
   let resolvedExecutable = executable;
+  if (preferBrowser && isZenName(preferBrowser)) {
+    throw new Error(
+      "Zen Browser is not supported by runapp. " +
+        "Zen is Firefox-based, while runapp lifecycle monitoring requires Chromium CDP.",
+    );
+  }
   if (!resolvedExecutable) {
-    const found = findBrowser(preferBrowser);
-    if (!found) {
+    const detectedBrowsers = detectBrowsers();
+    const zenDetected = detectedBrowsers.find((b) => isZenName(b.name));
+    if (zenDetected) {
+      throw new Error(
+        "Zen Browser was detected but is not supported by runapp. " +
+          "Zen is Firefox-based, while runapp lifecycle monitoring requires Chromium CDP.",
+      );
+    }
+
+    if (!detectedBrowsers.length) {
       throw new Error(
         "No Chromium-based browser found. " +
-          "Install Chrome, Helium, or Brave, (any chromium based browser) or set the `executable` option manually. " +
+          "Install a supported browser (Chrome, Edge, Brave, Chromium, Arc, Helium, etc.) or set the `executable` option manually. " +
           "You can also set `preferBrowser` to match the name of an installed browser.",
       );
     }
-    resolvedExecutable = found;
+
+    if (preferBrowser) {
+      const pref = preferBrowser.toLowerCase();
+      const preferred = detectedBrowsers.find((b) =>
+        b.name.toLowerCase().includes(pref)
+      );
+      if (preferred) {
+        resolvedExecutable = preferred.path;
+      }
+    }
+
+    if (!resolvedExecutable) {
+      resolvedExecutable = detectedBrowsers[0].path;
+    }
+
     console.log(`Using browser: ${resolvedExecutable}`);
+  }
+
+  if (isZenExecutablePath(resolvedExecutable)) {
+    throw new Error(
+      "Zen Browser executable is not supported by runapp. " +
+        "Use a Chromium-based browser (Chrome, Edge, Brave, Chromium, Arc, Helium, etc.).",
+    );
   }
 
   // Generate mutex name if not provided
@@ -614,7 +741,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     path.join(os.homedir(), ".runapp", "browser-profiles", sanitizedName);
 
   // Initialize managers
-  const processManager = new ProcessManager(logsDir);
+  const processManager = new ProcessManager(logsDir, retryPolicy);
   const cdpMonitor = new CDPMonitor();
   const singleInstance = new SingleInstanceGuard(actualMutexName);
 
@@ -625,7 +752,9 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const inflightCommandEnsures = new Map<string, Promise<void>>();
 
   const onCommandRetryExhausted = (displayLabel: string): void => {
-    const msg = `${displayLabel} crashed 10 times in 60s - leaving dead.`;
+    const msg =
+      `${displayLabel} crashed ${retryPolicy.maxCrashes} times in ` +
+      `${retryPolicy.windowMs}ms - leaving dead.`;
     console.error(msg);
     showNotification(name, msg);
   };
