@@ -12,6 +12,7 @@
  */
 
 import { execSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,6 +26,8 @@ import { isWSL, toWindowsPath, getWindowsTempDir } from "./wsl.js";
 export interface CreateShortcutOptions {
   /** Application name — used for the shortcut filename and display name. */
   name: string;
+  /** Optional identity override used for internal artifact folder derivation. */
+  mutexName?: string;
   /** Absolute path to the .js script file the shortcut should run. */
   scriptPath: string;
   /** Absolute path to a .ico icon file (optional). */
@@ -39,7 +42,7 @@ export interface CreateShortcutOptions {
 export interface RegisterShortcutOptions {
   /** Application name — used for the registered app entry. */
   name: string;
-  /** Path returned by createShortcut(). */
+  /** Internal path returned by createShortcut(). */
   shortcutPath: string;
 }
 
@@ -48,23 +51,37 @@ export interface UnregisterShortcutOptions {
   name: string;
 }
 
+export interface CreateShortcutResult {
+  /** Internal artifact path stored in the reserved runapp directory. */
+  internalPath: string;
+  /** User-visible artifact copy path in the launch script directory. */
+  visiblePath: string;
+}
+
 /**
  * Create a platform-native shortcut for the given script.
- * The shortcut is placed in the same directory as `scriptPath`.
+ * Internal artifacts are written into a reserved per-user runapp directory.
+ * A user-visible copy of the final shortcut artifact is written next to `scriptPath`.
  *
- * @returns The absolute path to the created shortcut.
+ * @returns Internal and visible artifact paths.
  */
 export async function createShortcut(
   options: CreateShortcutOptions,
-): Promise<string> {
+): Promise<CreateShortcutResult> {
   const {
     name,
+    mutexName,
     scriptPath,
     icon,
     runtime = process.execPath,
   } = options;
 
   const scriptDir = path.dirname(scriptPath);
+  const identity = mutexName || name;
+  const artifactsDir = getReservedShortcutDir(identity, scriptPath);
+  ensureDirExists(artifactsDir);
+
+  let internalPath: string;
 
   if (process.platform === "win32") {
     // UNC WSL path: \\wsl.localhost\\... or \\wsl$\\... — script is on WSL FS.
@@ -89,9 +106,15 @@ export async function createShortcut(
           `  node "${scriptPath}" --create-app`,
       );
     }
-    return createWindowsShortcut(name, scriptPath, scriptDir, icon, runtime);
-  }
-  if (isWSL()) {
+    internalPath = createWindowsShortcut(
+      name,
+      scriptPath,
+      scriptDir,
+      artifactsDir,
+      icon,
+      runtime,
+    );
+  } else if (isWSL()) {
     // Script on the Windows filesystem (/mnt/d/...): node_modules are Windows binaries.
     if (/^\/mnt\/[a-zA-Z]\//.test(scriptPath)) {
       const winPath = toWindowsPath(scriptPath);
@@ -103,16 +126,61 @@ export async function createShortcut(
       );
     }
     // WSL filesystem: create a .sh launcher.
-    return createWSLShortcut(name, scriptPath, scriptDir, icon, runtime);
+    internalPath = createWSLShortcut(
+      name,
+      scriptPath,
+      scriptDir,
+      artifactsDir,
+      icon,
+      runtime,
+    );
+  } else if (process.platform === "darwin") {
+    internalPath = createMacOSShortcut(
+      name,
+      scriptPath,
+      scriptDir,
+      artifactsDir,
+      icon,
+      runtime,
+    );
+  } else {
+    internalPath = createLinuxShortcut(
+      name,
+      scriptPath,
+      scriptDir,
+      artifactsDir,
+      icon,
+      runtime,
+    );
   }
-  if (process.platform === "darwin") {
-    return createMacOSShortcut(name, scriptPath, scriptDir, icon, runtime);
+
+  const visiblePath = path.join(scriptDir, path.basename(internalPath));
+  copyArtifact(internalPath, visiblePath);
+
+  return { internalPath, visiblePath };
+}
+
+function getReservedShortcutDir(identity: string, scriptPath: string): string {
+  const id = createHash("sha1").update(scriptPath).digest("hex").slice(0, 10);
+  const safeIdentity = identity.replace(/[^a-zA-Z0-9_-]/g, "-");
+  return path.join(os.homedir(), ".runapp", "shortcuts", `${safeIdentity}-${id}`);
+}
+
+function copyArtifact(sourcePath: string, targetPath: string): void {
+  fs.rmSync(targetPath, { recursive: true, force: true });
+
+  const stat = fs.statSync(sourcePath);
+  if (stat.isDirectory()) {
+    fs.cpSync(sourcePath, targetPath, { recursive: true });
+    return;
   }
-  return createLinuxShortcut(name, scriptPath, scriptDir, icon, runtime);
+
+  ensureDirExists(path.dirname(targetPath));
+  fs.copyFileSync(sourcePath, targetPath);
 }
 
 /**
- * Register a created shortcut/app artifact in per-user OS app locations so it
+ * Register a created launcher artifact in per-user OS app locations so it
  * becomes discoverable in default app search interfaces.
  *
  * Windows / WSL: Start Menu Programs
@@ -340,16 +408,17 @@ function createWindowsShortcut(
   name: string,
   scriptPath: string,
   scriptDir: string,
+  artifactsDir: string,
   icon: string | undefined,
   runtime: string,
 ): string {
   // 1. Create the .vbs launcher (hides the console window)
-  const vbsPath = path.join(scriptDir, `${name}.vbs`);
+  const vbsPath = path.join(artifactsDir, `${name}.vbs`);
   const vbsContent = `CreateObject("WScript.Shell").Run """${vbsQuote(runtime)}"" ""${vbsQuote(scriptPath)}""", 0, False`;
   fs.writeFileSync(vbsPath, vbsContent, "utf8");
 
   // 2. Create the .lnk shortcut via PowerShell COM
-  const lnkPath = path.join(scriptDir, `${name}.lnk`);
+  const lnkPath = path.join(artifactsDir, `${name}.lnk`);
   const psLines = [
     `$ws = New-Object -ComObject WScript.Shell`,
     `$s = $ws.CreateShortcut('${psQuote(lnkPath)}')`,
@@ -387,7 +456,7 @@ function createWindowsShortcut(
 //   need node, pnpm, npx etc. on PATH. dirname(runtime) contains all of them
 //   for any version manager (nvm, fnm, volta) — captured at creation time.
 //
-// Files created (all in scriptDir):
+// Files created (internal artifactsDir):
 //   <name>.sh   — bash launcher: export PATH + cd + exec
 //   <name>.vbs  — hidden-window bridge: wscript.exe → wsl.exe -e <name>.sh
 //   <name>.lnk  — Windows shortcut → wscript.exe "<name>.vbs"
@@ -397,13 +466,14 @@ function createWSLShortcut(
   name: string,
   scriptPath: string,
   scriptDir: string,
+  artifactsDir: string,
   icon: string | undefined,
   runtime: string,
 ): string {
   const runtimeBinDir = path.dirname(runtime);
 
   // 1. Write the .sh launcher
-  const shPath = path.join(scriptDir, `${name}.sh`);
+  const shPath = path.join(artifactsDir, `${name}.sh`);
   const shContent = [
     `#!/bin/bash`,
     `export PATH="${runtimeBinDir}:$PATH"`,
@@ -414,14 +484,14 @@ function createWSLShortcut(
 
   // 2. Write the .vbs launcher (hidden console window)
   //    wsl.exe -e runs the .sh directly — no shell init needed.
-  const vbsPath = path.join(scriptDir, `${name}.vbs`);
+  const vbsPath = path.join(artifactsDir, `${name}.vbs`);
   const winVbsPath = toWindowsPath(vbsPath);
   const vbsContent =
     `CreateObject("WScript.Shell").Run "wsl.exe -e ""${vbsQuote(shPath)}""", 0, False`;
   fs.writeFileSync(vbsPath, vbsContent, "utf8");
 
   // 3. Write the .lnk via a temp .ps1 file (avoids bash $ escaping)
-  const lnkPath = path.join(scriptDir, `${name}.lnk`);
+  const lnkPath = path.join(artifactsDir, `${name}.lnk`);
   const winLnkPath = toWindowsPath(lnkPath);
   const winScriptDir = toWindowsPath(scriptDir);
 
@@ -463,10 +533,11 @@ function createMacOSShortcut(
   name: string,
   scriptPath: string,
   scriptDir: string,
+  artifactsDir: string,
   icon: string | undefined,
   runtime: string,
 ): string {
-  const appPath = path.join(scriptDir, `${name}.app`);
+  const appPath = path.join(artifactsDir, `${name}.app`);
   const contentsDir = path.join(appPath, "Contents");
   const macosDir = path.join(contentsDir, "MacOS");
   const resourcesDir = path.join(contentsDir, "Resources");
@@ -610,6 +681,7 @@ function createLinuxShortcut(
   name: string,
   scriptPath: string,
   scriptDir: string,
+  artifactsDir: string,
   icon: string | undefined,
   runtime: string,
 ): string {
@@ -621,7 +693,7 @@ function createLinuxShortcut(
       const png = extractLargestPng(icoBuffer);
       if (png) {
         // Dot-prefixed to stay hidden in file managers
-        iconPath = path.join(scriptDir, `.${name}-icon.png`);
+        iconPath = path.join(artifactsDir, `.${name}-icon.png`);
         fs.writeFileSync(iconPath, png);
       } else {
         console.warn(
@@ -633,7 +705,7 @@ function createLinuxShortcut(
     }
   }
 
-  const desktopPath = path.join(scriptDir, `${name}.desktop`);
+  const desktopPath = path.join(artifactsDir, `${name}.desktop`);
   const lines = [
     `[Desktop Entry]`,
     `Version=1.1`,

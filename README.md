@@ -101,17 +101,17 @@ It uses a fixed-window failure budget (`maxCrashes` within `windowMs`), not a sl
 
 If your launcher script calls `launchApp(...)`, use the commands below:
 
-- `--create-app` creates local native app shortcut artifacts next to your script.
-- `--register-app` recreates local artifacts and registers them for per-user OS search.
+- `--create-app` creates app shortcut files in a reserved folder, then creates a visible shortcut next to your script.
+- `--register-app` recreates shortcut files and registers the app for per-user OS search.
 - `--unregister-app` removes only the per-user OS registration entry.
 
-Create local app shortcut artifacts:
+Create a shortcut next to your launcher script:
 
 ```bash
 node path/to/your-launcher.js --create-app
 ```
 
-Register app for per-user OS search (recreates local artifacts first):
+Register app for per-user OS search:
 
 ```bash
 node path/to/your-launcher.js --register-app
@@ -125,8 +125,9 @@ Per-user registration targets:
 
 Re-running `--register-app` updates/overwrites the existing per-user entry.
 
-To remove only the per-user OS registration entry (without deleting local
-shortcut/app artifacts next to your script):
+Runapp also keeps managed helper files in a reserved per-user folder.
+
+To remove only the per-user OS registration entry:
 
 ```bash
 node path/to/your-launcher.js --unregister-app

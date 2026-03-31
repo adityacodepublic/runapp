@@ -110,6 +110,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   // Lifecycle commands run as standalone actions and exit.
   const handledLifecycle = await handleShortcutLifecycle({
     name,
+    mutexName,
     icon,
     argv: process.argv,
   });

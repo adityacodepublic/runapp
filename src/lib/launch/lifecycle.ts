@@ -4,12 +4,14 @@ import { validateCreateAppName } from "./validation.js";
 
 interface ShortcutLifecycleInput {
   name: string;
+  mutexName?: string;
   icon?: string;
   argv: string[];
 }
 
 export async function handleShortcutLifecycle({
   name,
+  mutexName,
   icon,
   argv,
 }: ShortcutLifecycleInput): Promise<boolean> {
@@ -18,8 +20,13 @@ export async function handleShortcutLifecycle({
       validateCreateAppName(name);
       const { createShortcut } = await import("../shortcut.js");
       const scriptPath = path.resolve(argv[1]);
-      const shortcutPath = await createShortcut({ name, scriptPath, icon });
-      console.log(`Shortcut created: ${shortcutPath}`);
+      const created = await createShortcut({
+        name,
+        mutexName,
+        scriptPath,
+        icon,
+      });
+      console.log(`Shortcut created: ${created.visiblePath}`);
     } catch (error) {
       reportAndExit(error);
     }
@@ -29,14 +36,20 @@ export async function handleShortcutLifecycle({
   if (argv.includes("--register-app")) {
     try {
       validateCreateAppName(name);
-      const { createShortcut, registerShortcut } = await import("../shortcut.js");
+      const { createShortcut, registerShortcut } =
+        await import("../shortcut.js");
       const scriptPath = path.resolve(argv[1]);
-      const shortcutPath = await createShortcut({ name, scriptPath, icon });
-      console.log(`Shortcut recreated: ${shortcutPath}`);
+      const created = await createShortcut({
+        name,
+        mutexName,
+        scriptPath,
+        icon,
+      });
+      console.log(`Shortcut recreated: ${created.visiblePath}`);
 
       const registeredPath = await registerShortcut({
         name,
-        shortcutPath,
+        shortcutPath: created.internalPath,
       });
       console.log(`App registered (per-user): ${registeredPath}`);
     } catch (error) {
