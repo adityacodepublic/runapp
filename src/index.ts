@@ -57,7 +57,7 @@ export interface LaunchAppOptions {
    * Defaults to `~/.runapp/browser-profiles/<sanitised-name>`.
    */
   profileDir?: string;
-  /** Path to a `.ico` file used as the shortcut icon. */
+  /** Path to an icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`). */
   icon?: string;
   /** Background services to start before the browser is opened. */
   commands?: CommandConfig[];

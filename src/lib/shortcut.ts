@@ -6,9 +6,9 @@
  *   Windows  — .lnk (via PowerShell COM) + .vbs (WScript.Shell.Run hidden)
  *   WSL      — .sh launcher (PATH-prepend + exec) + .vbs (wsl.exe -e) + .lnk
  *   macOS    — .app bundle (shell script + Info.plist + optional .icns icon)
- *   Linux    — .desktop file (freedesktop.org spec) + extracted .png icon
+ *   Linux    — .desktop file (freedesktop.org spec) + normalized .png icon
  *
- * Zero runtime dependencies.
+ * Uses native OS tools plus image normalization helpers for icon assets.
  */
 
 import { execSync, spawnSync } from "node:child_process";
@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { extractLargestPng } from "./ico-parser.js";
+import { prepareIconAssets } from "./icon-normalize.js";
 import { isWSL, toWindowsPath, getWindowsTempDir } from "./wsl.js";
 
 // ---------------------------------------------------------------------------
@@ -30,7 +30,7 @@ export interface CreateShortcutOptions {
   mutexName?: string;
   /** Absolute path to the .js script file the shortcut should run. */
   scriptPath: string;
-  /** Absolute path to a .ico icon file (optional). */
+  /** Absolute path to an icon file (.png/.jpg/.jpeg/.svg/.ico/.webp). */
   icon?: string;
   /**
    * Absolute path to the runtime executable (node, bun, etc.).
@@ -80,6 +80,8 @@ export async function createShortcut(
   const identity = mutexName || name;
   const artifactsDir = getReservedShortcutDir(identity, scriptPath);
   ensureDirExists(artifactsDir);
+  const iconTarget = process.platform === "win32" || isWSL() ? "windows" : "unix";
+  const iconAssets = await prepareIconAssets(icon, artifactsDir, iconTarget);
 
   let internalPath: string;
 
@@ -111,7 +113,7 @@ export async function createShortcut(
       scriptPath,
       scriptDir,
       artifactsDir,
-      icon,
+      iconAssets.windowsIcoPath,
       runtime,
     );
   } else if (isWSL()) {
@@ -131,7 +133,7 @@ export async function createShortcut(
       scriptPath,
       scriptDir,
       artifactsDir,
-      icon,
+      iconAssets.windowsIcoPath,
       runtime,
     );
   } else if (process.platform === "darwin") {
@@ -140,7 +142,7 @@ export async function createShortcut(
       scriptPath,
       scriptDir,
       artifactsDir,
-      icon,
+      iconAssets.unixPngPath,
       runtime,
     );
   } else {
@@ -149,7 +151,7 @@ export async function createShortcut(
       scriptPath,
       scriptDir,
       artifactsDir,
-      icon,
+      iconAssets.unixPngPath,
       runtime,
     );
   }
@@ -409,7 +411,7 @@ function createWindowsShortcut(
   scriptPath: string,
   scriptDir: string,
   artifactsDir: string,
-  icon: string | undefined,
+  iconIcoPath: string | undefined,
   runtime: string,
 ): string {
   // 1. Create the .vbs launcher (hides the console window)
@@ -429,8 +431,8 @@ function createWindowsShortcut(
     `$s.Description = '${psQuote(name)}'`,
   ];
 
-  if (icon) {
-    psLines.push(`$s.IconLocation = '${psQuote(path.resolve(icon))}, 0'`);
+  if (iconIcoPath) {
+    psLines.push(`$s.IconLocation = '${psQuote(path.resolve(iconIcoPath))}, 0'`);
   }
 
   psLines.push(`$s.Save()`);
@@ -468,7 +470,7 @@ function createWSLShortcut(
   scriptPath: string,
   scriptDir: string,
   artifactsDir: string,
-  icon: string | undefined,
+  iconIcoPath: string | undefined,
   runtime: string,
 ): string {
   const runtimeBinDir = path.dirname(runtime);
@@ -504,8 +506,8 @@ function createWSLShortcut(
     `$s.Description = '${psQuote(name)}'`,
   ];
 
-  if (icon) {
-    const winIcon = resolveWindowsIconPath(icon);
+  if (iconIcoPath) {
+    const winIcon = resolveWindowsIconPath(iconIcoPath);
     psLines.push(`$s.IconLocation = '${psQuote(winIcon)}, 0'`);
   }
 
@@ -534,7 +536,7 @@ function createMacOSShortcut(
   scriptPath: string,
   scriptDir: string,
   artifactsDir: string,
-  icon: string | undefined,
+  iconPngPath: string | undefined,
   runtime: string,
 ): string {
   const appPath = path.join(artifactsDir, `${name}.app`);
@@ -556,12 +558,9 @@ function createMacOSShortcut(
 
   // Convert icon if provided
   let hasIcon = false;
-  if (icon && fs.existsSync(icon)) {
-    try {
-      hasIcon = convertIcoToIcns(icon, path.join(resourcesDir, "app.icns"));
-    } catch {
-      // Icon conversion failed — skip icon, use default
-    }
+  if (iconPngPath) {
+    convertPngToIcns(iconPngPath, path.join(resourcesDir, "app.icns"));
+    hasIcon = true;
   }
 
   // Info.plist
@@ -604,25 +603,15 @@ function createMacOSShortcut(
 }
 
 /**
- * Convert a .ico file to .icns using the pure-JS ICO parser + native macOS
- * tools (sips + iconutil). Returns true if the conversion succeeded.
+ * Convert a PNG file to .icns using native macOS tools (sips + iconutil).
  */
-function convertIcoToIcns(icoPath: string, icnsPath: string): boolean {
-  const icoBuffer = fs.readFileSync(icoPath);
-  const png = extractLargestPng(icoBuffer);
-  if (!png) {
-    console.warn(
-      "Icon has no embedded PNG frames (BMP-only ICO). Skipping icon on macOS.",
-    );
-    return false;
-  }
-
+function convertPngToIcns(pngPath: string, icnsPath: string): void {
   const tmpDir = fs.mkdtempSync(path.join("/tmp", "runapp-icon-"));
   const tmpPng = path.join(tmpDir, "icon.png");
   const iconsetDir = path.join(tmpDir, "app.iconset");
 
   try {
-    fs.writeFileSync(tmpPng, png);
+    fs.copyFileSync(pngPath, tmpPng);
     fs.mkdirSync(iconsetDir);
 
     // Generate all required iconset sizes using sips
@@ -651,16 +640,14 @@ function convertIcoToIcns(icoPath: string, icnsPath: string): boolean {
       stdio: "ignore",
       timeout: 10000,
     });
-
-    return true;
-    } finally {
-      // Clean up temp files
-      try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      } catch {
-        // Ignore cleanup errors
-      }
+  } finally {
+    // Clean up temp files
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors
     }
+  }
 }
 
 /** Escape special XML characters in attribute/element values. */
@@ -674,7 +661,7 @@ function escapeXml(s: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Linux (.desktop file + extracted .png icon)
+// Linux (.desktop file + normalized .png icon)
 // ---------------------------------------------------------------------------
 
 function createLinuxShortcut(
@@ -682,28 +669,10 @@ function createLinuxShortcut(
   scriptPath: string,
   scriptDir: string,
   artifactsDir: string,
-  icon: string | undefined,
+  iconPngPath: string | undefined,
   runtime: string,
 ): string {
-  // Extract PNG icon from .ico if provided
-  let iconPath = "";
-  if (icon && fs.existsSync(icon)) {
-    try {
-      const icoBuffer = fs.readFileSync(icon);
-      const png = extractLargestPng(icoBuffer);
-      if (png) {
-        // Dot-prefixed to stay hidden in file managers
-        iconPath = path.join(artifactsDir, `.${name}-icon.png`);
-        fs.writeFileSync(iconPath, png);
-      } else {
-        console.warn(
-          "Icon has no embedded PNG frames (BMP-only ICO). Skipping icon on Linux.",
-        );
-      }
-    } catch {
-      // Icon extraction failed — skip icon
-    }
-  }
+  const iconPath = iconPngPath ? path.resolve(iconPngPath) : "";
 
   const desktopPath = path.join(artifactsDir, `${name}.desktop`);
   const lines = [
