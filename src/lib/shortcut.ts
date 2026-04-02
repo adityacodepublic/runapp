@@ -418,12 +418,13 @@ function createWindowsShortcut(
   fs.writeFileSync(vbsPath, vbsContent, "utf8");
 
   // 2. Create the .lnk shortcut via PowerShell COM
+  //    Point directly at the canonical .vbs so Shortcut Properties and
+  //    "Open File Location" resolve to internal launcher artifacts.
   const lnkPath = path.join(artifactsDir, `${name}.lnk`);
   const psLines = [
     `$ws = New-Object -ComObject WScript.Shell`,
     `$s = $ws.CreateShortcut('${psQuote(lnkPath)}')`,
-    `$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'`,
-    `$s.Arguments = '""${psQuote(vbsPath)}""'`,
+    `$s.TargetPath = '${psQuote(vbsPath)}'`,
     `$s.WorkingDirectory = '${psQuote(scriptDir)}'`,
     `$s.Description = '${psQuote(name)}'`,
   ];
@@ -459,7 +460,7 @@ function createWindowsShortcut(
 // Files created (internal artifactsDir):
 //   <name>.sh   — bash launcher: export PATH + cd + exec
 //   <name>.vbs  — hidden-window bridge: wscript.exe → wsl.exe -e <name>.sh
-//   <name>.lnk  — Windows shortcut → wscript.exe "<name>.vbs"
+//   <name>.lnk  — Windows shortcut → <name>.vbs
 // ---------------------------------------------------------------------------
 
 function createWSLShortcut(
@@ -498,8 +499,7 @@ function createWSLShortcut(
   const psLines = [
     `$ws = New-Object -ComObject WScript.Shell`,
     `$s = $ws.CreateShortcut('${psQuote(winLnkPath)}')`,
-    `$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'`,
-    `$s.Arguments = '""${psQuote(winVbsPath)}""'`,
+    `$s.TargetPath = '${psQuote(winVbsPath)}'`,
     `$s.WorkingDirectory = '${psQuote(winScriptDir)}'`,
     `$s.Description = '${psQuote(name)}'`,
   ];
