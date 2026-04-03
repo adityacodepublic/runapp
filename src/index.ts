@@ -4,6 +4,7 @@ import { resolveBrowserExecutable } from "./lib/launch/browser.js";
 import { reportAndExit } from "./lib/launch/errors.js";
 import { handleShortcutLifecycle } from "./lib/launch/lifecycle.js";
 import { runLaunchRuntime } from "./lib/launch/runtime.js";
+import { getReservedShortcutDir } from "./lib/shortcut-path.js";
 import {
   normalizeCommandList,
   validateRetryOptions,
@@ -54,7 +55,7 @@ export interface LaunchAppOptions {
   args?: string[];
   /**
    * Custom browser profile directory.
-   * Defaults to `~/.runapp/browser-profiles/<sanitised-name>`.
+   * Defaults to `<shortcut-internal-dir>/browser-profile`.
    */
   profileDir?: string;
   /** Path to an icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`). */
@@ -132,10 +133,21 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     mutexName || `${name.replace(/[^a-zA-Z0-9]/g, "")}Launcher`;
 
   // Compute persistent profile directory
-  const sanitizedName = name.replace(/[^a-zA-Z0-9-_]/g, "-").toLowerCase();
-  const profileDir =
-    customProfileDir ||
-    path.join(os.homedir(), ".runapp", "browser-profiles", sanitizedName);
+  const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : undefined;
+  const profileDir = customProfileDir
+    ? customProfileDir
+    : scriptPath
+      ? path.join(
+          getReservedShortcutDir(mutexName || name, scriptPath),
+          "browser-profile",
+        )
+      : path.join(
+          os.homedir(),
+          ".runapp",
+          "shortcuts",
+          `${(mutexName || name).replace(/[^a-zA-Z0-9_-]/g, "-")}-fallback`,
+          "browser-profile",
+        );
 
   await runLaunchRuntime({
     name,

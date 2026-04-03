@@ -45,7 +45,7 @@ await launchApp({
 | `executable`    | string  |          | Path to browser executable (auto-detected if omitted)                                                                     |
 | `preferBrowser` | string  |          | Preferred browser name — substring match (hard error if unsupported or unavailable) e.g. `"helium"`, `"chrome"`, `"edge"` |
 | `args`          | array   |          | Arguments to pass to browser                                                                                              |
-| `profileDir`    | string  |          | Custom browser profile directory                                                                                          |
+| `profileDir`    | string  |          | Custom browser profile directory (default: `<shortcut-internal-dir>/browser-profile`)                                    |
 | `icon`          | string  |          | Path to icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`) used for shortcut/tray assets                      |
 | `commands`      | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance                 |
 | `retry`         | object  |          | Global retry policy for crashed background services (`maxCrashes`, `windowMs`, `restartDelayMs`)                          |
