@@ -15,6 +15,24 @@ export async function handleShortcutLifecycle({
   icon,
   argv,
 }: ShortcutLifecycleInput): Promise<boolean> {
+  const allowedFlags = new Set([
+    "--create-app",
+    "--register-app",
+    "--unregister-app",
+  ]);
+  const unknownFlags = argv
+    .slice(2)
+    .filter((arg) => arg.startsWith("--") && !allowedFlags.has(arg));
+
+  if (unknownFlags.length > 0) {
+    reportAndExit(
+      new Error(
+        `Unknown flag(s): ${unknownFlags.join(", ")}. Allowed flags: --create-app, --register-app, --unregister-app.`,
+      ),
+    );
+    return true;
+  }
+
   if (argv.includes("--create-app")) {
     try {
       validateCreateAppName(name);
