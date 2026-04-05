@@ -8,6 +8,9 @@ import {
   toWindowsPath,
 } from "./wsl.js";
 
+export const MISSING_SCRIPT_MESSAGE =
+  "Launcher script not found. This shortcut points to an old script location. Re-run --create-app or --register-app from the new script path.";
+
 /**
  * Build the PowerShell script for a Windows Runtime toast.
  * Use .Item() to avoid a PowerShell live-collection enumeration bug.
@@ -26,6 +29,20 @@ function buildWindowsToastScript(title: string, message: string): string {
     `$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)`,
     `[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('${appId}').Show($toast)`,
   ].join("\n");
+}
+
+export function writeWindowsNotificationScript(
+  title: string,
+  message: string,
+  targetDir: string,
+): { unixPath: string; windowsPath: string } {
+  const ps1Path = path.join(targetDir, "runapp-missing-script-notify.ps1");
+  const script = "\uFEFF" + buildWindowsToastScript(sanitize(title), sanitize(message));
+  fs.writeFileSync(ps1Path, script, "utf8");
+  return {
+    unixPath: ps1Path,
+    windowsPath: toWindowsPath(ps1Path),
+  };
 }
 
 /**

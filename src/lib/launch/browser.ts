@@ -3,7 +3,11 @@ import { detectBrowsers } from "../browser-detector.js";
 export interface ResolveBrowserInput {
   executable?: string;
   preferBrowser?: string;
+  logSelection?: boolean;
 }
+
+const INSTALLABLE_BROWSER_LIST =
+  "Arc, Brave, Chrome, Chromium, Edge, Helium, Opera, Opera GX, Ungoogled Chromium, Vivaldi";
 
 const SUPPORTED_BROWSER_KEYS = [
   "helium",
@@ -30,6 +34,14 @@ const SUPPORTED_BROWSERS_DISPLAY =
 
 function supportedBrowsersMutedHint(): string {
   return `\n\x1b[90mSupported browsers: ${SUPPORTED_BROWSERS_DISPLAY}\x1b[0m`;
+}
+
+function installSuggestionMutedHint(): string {
+  return (
+    "\n\x1b[90mInstall a Chromium-based browser, for example: " +
+    `${INSTALLABLE_BROWSER_LIST}\n` +
+    "Or set the `executable` option manually.\x1b[0m"
+  );
 }
 
 function normalizeName(value: string): string {
@@ -106,6 +118,7 @@ export function buildBrowserArgs(
 export function resolveBrowserExecutable({
   executable,
   preferBrowser,
+  logSelection = true,
 }: ResolveBrowserInput): string {
   if (preferBrowser && !isSupportedBrowserName(preferBrowser)) {
     throw unsupportedBrowserError(preferBrowser);
@@ -131,9 +144,7 @@ export function resolveBrowserExecutable({
       throw unsupportedBrowserError(detectedBrowsers[0].name);
     }
     throw new Error(
-      "No supported Chromium browser found. " +
-        "Install a supported browser or set the `executable` option manually." +
-        supportedBrowsersMutedHint(),
+      "No supported browser was found." + installSuggestionMutedHint(),
     );
   }
 
@@ -144,7 +155,7 @@ export function resolveBrowserExecutable({
     );
     if (!preferred) {
       throw new Error(
-        `"${preferBrowser}" browser was requested but is not installed on this system.`,
+        `"${preferBrowser}" browser was requested but is not installed on this system. ${installSuggestionMutedHint()}`,
       );
     }
     resolvedExecutable = preferred.path;
@@ -154,7 +165,9 @@ export function resolveBrowserExecutable({
     resolvedExecutable = supportedBrowsers[0].path;
   }
 
-  console.log(`Using browser: ${resolvedExecutable}`);
+  if (logSelection) {
+    console.log(`Using browser: ${resolvedExecutable}`);
+  }
 
   return resolvedExecutable;
 }

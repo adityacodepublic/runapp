@@ -113,6 +113,8 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     name,
     mutexName,
     icon,
+    executable,
+    preferBrowser,
     argv: process.argv,
   });
   if (handledLifecycle) {

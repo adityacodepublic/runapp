@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveBrowserExecutable } from "./browser.js";
 import { reportAndExit } from "./errors.js";
 import { validateCreateAppName } from "./validation.js";
 
@@ -6,6 +7,8 @@ interface ShortcutLifecycleInput {
   name: string;
   mutexName?: string;
   icon?: string;
+  executable?: string;
+  preferBrowser?: string;
   argv: string[];
 }
 
@@ -13,6 +16,8 @@ export async function handleShortcutLifecycle({
   name,
   mutexName,
   icon,
+  executable,
+  preferBrowser,
   argv,
 }: ShortcutLifecycleInput): Promise<boolean> {
   const allowedFlags = new Set([
@@ -36,6 +41,7 @@ export async function handleShortcutLifecycle({
   if (argv.includes("--create-app")) {
     try {
       validateCreateAppName(name);
+      resolveBrowserExecutable({ executable, preferBrowser, logSelection: false });
       const { createShortcut } = await import("../shortcut.js");
       const scriptPath = path.resolve(argv[1]);
       const created = await createShortcut({
@@ -54,6 +60,7 @@ export async function handleShortcutLifecycle({
   if (argv.includes("--register-app")) {
     try {
       validateCreateAppName(name);
+      resolveBrowserExecutable({ executable, preferBrowser, logSelection: false });
       const { createShortcut, registerShortcut } =
         await import("../shortcut.js");
       const scriptPath = path.resolve(argv[1]);
@@ -62,8 +69,11 @@ export async function handleShortcutLifecycle({
         mutexName,
         scriptPath,
         icon,
+        visibleCopyMode: "if-exists",
       });
-      console.log(`Shortcut recreated: ${created.visiblePath}`);
+      if (created.visibleCopied) {
+        console.log(`Shortcut refreshed: ${created.visiblePath}`);
+      }
 
       const registeredPath = await registerShortcut({
         name,

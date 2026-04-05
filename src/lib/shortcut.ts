@@ -17,7 +17,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { prepareIconAssets } from "./icon-normalize.js";
-import { isWSL, toWindowsPath, getWindowsTempDir } from "./wsl.js";
+import {
+  MISSING_SCRIPT_MESSAGE,
+  writeWindowsNotificationScript,
+} from "./notify.js";
+import { getWindowsTempDir, isWSL, sanitize, toWindowsPath } from "./wsl.js";
 
 // ---------------------------------------------------------------------------
 // Public interface
@@ -37,6 +41,12 @@ export interface CreateShortcutOptions {
    * Defaults to `process.execPath`.
    */
   runtime?: string;
+  /**
+   * Controls whether a user-visible copy is written next to the launch script.
+   * "always" writes/overwrites the visible copy.
+   * "if-exists" updates only when the visible copy already exists.
+   */
+  visibleCopyMode?: "always" | "if-exists";
 }
 
 export interface RegisterShortcutOptions {
@@ -56,6 +66,8 @@ export interface CreateShortcutResult {
   internalPath: string;
   /** User-visible artifact copy path in the launch script directory. */
   visiblePath: string;
+  /** Whether the visible artifact was copied/updated. */
+  visibleCopied: boolean;
 }
 
 /**
@@ -74,6 +86,7 @@ export async function createShortcut(
     scriptPath,
     icon,
     runtime = process.execPath,
+    visibleCopyMode = "always",
   } = options;
 
   const scriptDir = path.dirname(scriptPath);
@@ -157,9 +170,16 @@ export async function createShortcut(
   }
 
   const visiblePath = path.join(scriptDir, path.basename(internalPath));
-  copyArtifact(internalPath, visiblePath);
+  let visibleCopied = false;
+  if (visibleCopyMode === "always") {
+    copyArtifact(internalPath, visiblePath);
+    visibleCopied = true;
+  } else if (fs.existsSync(visiblePath)) {
+    copyArtifact(internalPath, visiblePath);
+    visibleCopied = true;
+  }
 
-  return { internalPath, visiblePath };
+  return { internalPath, visiblePath, visibleCopied };
 }
 
 function getReservedShortcutDir(identity: string, scriptPath: string): string {
@@ -406,6 +426,10 @@ function psQuote(s: string): string {
   return s.replace(/'/g, "''");
 }
 
+function shellSingleQuote(s: string): string {
+  return `'${s.replace(/'/g, `'"'"'`)}'`;
+}
+
 function createWindowsShortcut(
   name: string,
   scriptPath: string,
@@ -414,9 +438,23 @@ function createWindowsShortcut(
   iconIcoPath: string | undefined,
   runtime: string,
 ): string {
+  const notifyScript = writeWindowsNotificationScript(
+    name,
+    MISSING_SCRIPT_MESSAGE,
+    artifactsDir,
+  );
+
   // 1. Create the .vbs launcher (hides the console window)
   const vbsPath = path.join(artifactsDir, `${name}.vbs`);
-  const vbsContent = `CreateObject("WScript.Shell").Run """${vbsQuote(runtime)}"" ""${vbsQuote(scriptPath)}""", 0, False`;
+  const vbsContent = [
+    `Set shell = CreateObject("WScript.Shell")`,
+    `Set fso = CreateObject("Scripting.FileSystemObject")`,
+    `If Not fso.FileExists("${vbsQuote(scriptPath)}") Then`,
+    `  shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""${vbsQuote(notifyScript.windowsPath)}""", 0, True`,
+    `  WScript.Quit 1`,
+    `End If`,
+    `shell.Run """${vbsQuote(runtime)}"" ""${vbsQuote(scriptPath)}""", 0, False`,
+  ].join("\r\n");
   fs.writeFileSync(vbsPath, vbsContent, "utf8");
 
   // 2. Create the .lnk shortcut via PowerShell COM
@@ -474,11 +512,20 @@ function createWSLShortcut(
   runtime: string,
 ): string {
   const runtimeBinDir = path.dirname(runtime);
+  const notifyScript = writeWindowsNotificationScript(
+    name,
+    MISSING_SCRIPT_MESSAGE,
+    artifactsDir,
+  );
 
   // 1. Write the .sh launcher
   const shPath = path.join(artifactsDir, `${name}.sh`);
   const shContent = [
     `#!/bin/bash`,
+    `if [ ! -f ${shellSingleQuote(scriptPath)} ]; then`,
+    `  powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${shellSingleQuote(notifyScript.windowsPath)} >/dev/null 2>&1`,
+    `  exit 1`,
+    `fi`,
     `export PATH="${runtimeBinDir}:$PATH"`,
     `cd "${scriptDir}"`,
     `exec "${runtime}" "${scriptPath}"`,
@@ -539,6 +586,8 @@ function createMacOSShortcut(
   iconPngPath: string | undefined,
   runtime: string,
 ): string {
+  const title = sanitize(name);
+  const message = sanitize(MISSING_SCRIPT_MESSAGE);
   const appPath = path.join(artifactsDir, `${name}.app`);
   const contentsDir = path.join(appPath, "Contents");
   const macosDir = path.join(contentsDir, "MacOS");
@@ -552,6 +601,10 @@ function createMacOSShortcut(
   const launcherPath = path.join(macosDir, name);
   const launcherContent = [
     `#!/bin/bash`,
+    `if [ ! -f ${shellSingleQuote(scriptPath)} ]; then`,
+    `  osascript -e 'display notification "${message}" with title "${title}"' >/dev/null 2>&1`,
+    `  exit 1`,
+    `fi`,
     `exec "${runtime}" "${scriptPath}"`,
   ].join("\n");
   fs.writeFileSync(launcherPath, launcherContent, { mode: 0o755 });
@@ -673,6 +726,23 @@ function createLinuxShortcut(
   runtime: string,
 ): string {
   const iconPath = iconPngPath ? path.resolve(iconPngPath) : "";
+  const launcherPath = path.join(artifactsDir, `${name}.sh`);
+  const title = sanitize(name);
+  const message = sanitize(MISSING_SCRIPT_MESSAGE);
+
+  const launcherLines = [
+    `#!/bin/bash`,
+    `if [ ! -f ${shellSingleQuote(scriptPath)} ]; then`,
+    `  notify-send -a ${shellSingleQuote(title)} ${shellSingleQuote(title)} ${shellSingleQuote(message)} >/dev/null 2>&1 || true`,
+    `  exit 1`,
+    `fi`,
+    `cd "${scriptDir}"`,
+    `exec "${runtime}" "${scriptPath}"`,
+  ];
+  fs.writeFileSync(launcherPath, launcherLines.join("\n") + "\n", {
+    encoding: "utf8",
+    mode: 0o755,
+  });
 
   const desktopPath = path.join(artifactsDir, `${name}.desktop`);
   const lines = [
@@ -681,7 +751,7 @@ function createLinuxShortcut(
     `Type=Application`,
     `Name=${name}`,
     `Comment=Launch ${name}`,
-    `Exec="${runtime}" "${scriptPath}"`,
+    `Exec="${launcherPath}"`,
     `Terminal=false`,
     `Categories=Utility;`,
   ];
