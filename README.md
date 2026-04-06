@@ -1,6 +1,6 @@
 # runapp
 
-Launch applications with background services, automatic cleanup when the browser closes.
+Launch applications with background services and automatic cleanup when all managed app windows close.
 
 ## Install
 
@@ -15,8 +15,10 @@ import { launchApp } from "runapp";
 
 await launchApp({
   name: "MyApp",
-  preferBrowser: "chrome", // hard error if unsupported or not installed
-  args: ["--app=http://localhost:3000"],
+  browser: {
+    preferBrowser: "chrome", // hard error if unsupported or not installed
+    windows: ["http://localhost:3000"],
+  },
 
   commands: [
     {
@@ -31,26 +33,64 @@ await launchApp({
 ## How It Works
 
 1. **Start commands** sequentially - waits for each port to be ready
-2. **Spawn browser** - launches your application in browser/app mode
+2. **Spawn windows** - launches requested `browser.windows` in app or browser mode
 3. **Monitor process tree** - tracks browser and all child processes
-4. **Auto-cleanup** - stops all services when browser closes
+4. **Auto-cleanup** - stops all services when all managed windows/sessions close
 5. **System tray** (Windows only) - visual indicator with click-to-stop
 6. **Shared-instance command ensure** - when another launcher with the same `name` starts, it can ask the running instance to start missing services before opening a new window
 
 ## Options
 
-| Option          | Type    | Required | Description                                                                                                               |
-| --------------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `name`          | string  | ✓        | Application name; scripts with the same `name` share one launcher instance                                                |
-| `executable`    | string  |          | Path to browser executable (auto-detected if omitted)                                                                     |
-| `preferBrowser` | string  |          | Preferred browser name — substring match (hard error if unsupported or unavailable) e.g. `"helium"`, `"chrome"`, `"edge"` |
-| `args`          | array   |          | Arguments to pass to browser                                                                                              |
-| `profileDir`    | string  |          | Custom browser profile directory (default: `<shortcut-internal-dir>/browser-profile`)                                    |
-| `icon`          | string  |          | Path to icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`) used for shortcut/tray assets                      |
-| `commands`      | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance                 |
-| `retry`         | object  |          | Global retry policy for crashed background services (`maxCrashes`, `windowMs`, `restartDelayMs`)                          |
-| `logsDir`       | string  |          | Log directory (omit to disable logging)                                                                                   |
-| `debug`         | boolean |          | Log process tree (default: `false`)                                                                                       |
+| Option      | Type    | Required | Description                                                                                               |
+| ----------- | ------- | -------- | --------------------------------------------------------------------------------------------------------- |
+| `name`      | string  | ✓        | Application name; scripts with the same `name` share one launcher instance                               |
+| `browser`   | object  | ✓        | Browser defaults and windows to open (`browser.windows` is required)                                     |
+| `icon`      | string  |          | Path to icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`) used for shortcut/tray assets      |
+| `commands`  | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance |
+| `retry`     | object  |          | Global retry policy for crashed background services (`maxCrashes`, `windowMs`, `restartDelayMs`)         |
+| `logsDir`   | string  |          | Log directory (omit to disable logging)                                                                   |
+| `debug`     | boolean |          | Log process tree (default: `false`)                                                                       |
+
+### Browser Options
+
+```javascript
+browser: {
+  executable: "C:\\Path\\to\\chrome.exe", // optional pinned binary
+  preferBrowser: "chrome", // optional preferred browser name
+  args: ["--incognito"], // optional default args for all windows
+  profileDir: "./.runapp-profile", // optional shared profile dir default
+  windows: [
+    "http://localhost:3000", // URL shorthand (app mode)
+    {
+      mode: "app",
+      url: "http://localhost:3100",
+      preferBrowser: "edge", // override default browser
+      args: ["--app=http://localhost:3100"],
+      profileDir: "./profiles/admin", // override default profile
+    },
+    {
+      mode: "browser",
+      urls: ["https://example.com", "https://news.ycombinator.com"],
+      // --new-window is forced for browser mode
+    },
+  ],
+}
+```
+
+Window config precedence is: per-window override → `browser` defaults → auto-detected browser.
+
+Window target rules:
+
+- URL string shorthand (`"https://..."`) maps to `{ mode: "app", url: "..." }`
+- Object config must provide exactly one of `url` or `urls`
+- `mode: "app"` supports exactly one URL
+- `mode: "browser"` supports one or many URLs (opened as tabs in one new window)
+
+Lifecycle semantics:
+
+- Launch requests with the same `name` hand off to the first owner process.
+- The owner ensures missing `commands`, opens requested `browser.windows`, and keeps running.
+- The launcher exits only after all managed sessions/windows are closed.
 
 ### Command Options
 
@@ -135,7 +175,7 @@ node path/to/your-launcher.js --unregister-app
 
 ## Auto-Detection
 
-When `executable` is omitted, the launcher automatically scans for installed Chromium-based browsers using platform-native mechanisms:
+When `browser.executable` is omitted, the launcher automatically scans for installed Chromium-based browsers using platform-native mechanisms:
 
 - **Windows / WSL**: filesystem scan of `%LOCALAPPDATA%` and `Program Files`, Windows Registry (`SOFTWARE\Clients\StartMenuInternet`), then `where.exe` fallback
 - **macOS**: known `.app` paths in `/Applications` and `~/Applications`, then Spotlight (`mdfind`) fallback
@@ -143,14 +183,16 @@ When `executable` is omitted, the launcher automatically scans for installed Chr
 
 Browsers are sorted by priority with stable channels first: Helium → Chrome → Edge → Brave → Vivaldi → Opera → Chromium → Opera GX → Arc, then channel builds (Chrome Canary/Beta/Dev, Edge Beta/Dev, Brave Beta/Nightly), then Ungoogled Chromium.
 
-`preferBrowser` performs a case-insensitive substring match on supported browser names. If the preferred browser is unsupported or not installed, launch fails with a clear error.
+`browser.preferBrowser` (and `browser.windows[n].preferBrowser`) perform a case-insensitive substring match on supported browser names. If the preferred browser is unsupported or not installed, launch fails with a clear error.
 
 ```javascript
 // Use Helium; fail fast if unavailable or unsupported.
 await launchApp({
   name: "Kanban",
-  preferBrowser: "helium",
-  args: ["--app=http://localhost:8765"],
+  browser: {
+    preferBrowser: "helium",
+    windows: ["http://localhost:8765"],
+  },
   commands: [
     /* ... */
   ],
@@ -176,10 +218,10 @@ const browsers = await detectBrowsers();
 
 If two scripts use the same `name`, only one launcher process remains alive. The second script:
 
-1. Sends its `commands` to the running instance
+1. Sends its `commands` and requested `browser.windows` to the running instance
 2. The running instance checks each command (`portCheck.url` identity first; fallback to command signature)
 3. Missing services are started by the running instance
-4. A new app window is opened, then the second launcher exits
+4. Requested windows are opened by the running instance, then the second launcher exits
 
 This lets multiple entry scripts share common services while keeping one shutdown owner.
 
@@ -188,8 +230,10 @@ This lets multiple entry scripts share common services while keeping one shutdow
 ```javascript
 await launchApp({
   name: "Kanban",
-  preferBrowser: "helium", // hard error if unavailable/unsupported
-  args: ["--app=http://localhost:8765"],
+  browser: {
+    preferBrowser: "helium", // hard error if unavailable/unsupported
+    windows: ["http://localhost:8765"],
+  },
 
   commands: [
     {
@@ -210,8 +254,10 @@ await launchApp({
 ```javascript
 await launchApp({
   name: "Kanban",
-  executable: "C:\\Users\\...\\chrome.exe",
-  args: ["--app=http://localhost:8765"],
+  browser: {
+    executable: "C:\\Users\\...\\chrome.exe",
+    windows: ["http://localhost:8765"],
+  },
 
   commands: [
     {

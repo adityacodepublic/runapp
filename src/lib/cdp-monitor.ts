@@ -45,6 +45,10 @@ interface GetTargetsResult {
   targetInfos: TargetInfo[];
 }
 
+interface GetWindowForTargetResult {
+  windowId: number;
+}
+
 export interface CDPConnectOptions {
   timeout?: number;
   profileDir?: string;
@@ -65,6 +69,8 @@ export class CDPMonitor {
    * fire the user-facing close callback — a retry is in progress.
    */
   private _retrying = false;
+  private readonly pageCreatedListeners = new Set<(target: TargetInfo) => void>();
+  private readonly pageDestroyedListeners = new Set<(targetId: string) => void>();
 
   /**
    * Wait for the browser to emit the CDP WebSocket URL on stderr, then
@@ -117,6 +123,27 @@ export class CDPMonitor {
    */
   onClose(callback: () => void): void {
     this.closeCallback = callback;
+  }
+
+  onPageTargetCreated(callback: (target: TargetInfo) => void): () => void {
+    this.pageCreatedListeners.add(callback);
+    return () => {
+      this.pageCreatedListeners.delete(callback);
+    };
+  }
+
+  onPageTargetDestroyed(callback: (targetId: string) => void): () => void {
+    this.pageDestroyedListeners.add(callback);
+    return () => {
+      this.pageDestroyedListeners.delete(callback);
+    };
+  }
+
+  async getWindowIdForTarget(targetId: string): Promise<number> {
+    const result = (await this._send("Browser.getWindowForTarget", {
+      targetId,
+    })) as GetWindowForTargetResult;
+    return result.windowId;
   }
 
   /**
@@ -304,6 +331,9 @@ export class CDPMonitor {
         const { targetInfo } = params as TargetCreatedParams;
         if (targetInfo.type === "page") {
           this.pageTargets.set(targetInfo.targetId, targetInfo);
+          for (const listener of this.pageCreatedListeners) {
+            listener(targetInfo);
+          }
         }
         break;
       }
@@ -311,6 +341,9 @@ export class CDPMonitor {
       case "Target.targetDestroyed": {
         const { targetId } = params as TargetDestroyedParams;
         this.pageTargets.delete(targetId);
+        for (const listener of this.pageDestroyedListeners) {
+          listener(targetId);
+        }
 
         if (this.pageTargets.size === 0 && process.platform === "darwin") {
           this._send("Browser.close").catch(() => {});
@@ -329,6 +362,9 @@ export class CDPMonitor {
       case "Target.targetCrashed": {
         const { targetId } = params as TargetDestroyedParams;
         this.pageTargets.delete(targetId);
+        for (const listener of this.pageDestroyedListeners) {
+          listener(targetId);
+        }
 
         if (this.pageTargets.size === 0 && process.platform === "darwin") {
           this._send("Browser.close").catch(() => {});

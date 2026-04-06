@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import fs from "node:fs";
 import { CDPMonitor } from "../cdp-monitor.js";
 import {
   sendInstanceRequest,
@@ -11,13 +10,16 @@ import { showNotification } from "../notify.js";
 import { ProcessManager } from "../process-manager.js";
 import type { RetryPolicy } from "../process-manager.js";
 import { SingleInstanceGuard } from "../single-instance.js";
-import { buildBrowserArgs } from "./browser.js";
+import { buildBrowserArgs, resolveBrowserExecutable } from "./browser.js";
+import { RuntimeStateStore } from "./runtime-state.js";
 import { cleanStaleLocks, ensureProfileDir } from "./profile.js";
+import { buildWindowLaunchArgs } from "./window-args.js";
 import {
   classifyEnsureActionableError,
   parseIPCCommand,
+  parseIPCWindow,
 } from "./validation.js";
-import type { RuntimeCommand } from "./types.js";
+import type { RuntimeCommand, RuntimeWindow } from "./types.js";
 
 interface RuntimeHooks {
   onReady?: () => void;
@@ -25,16 +27,51 @@ interface RuntimeHooks {
   onError?: (error: Error) => void;
 }
 
-export interface LaunchRuntimeInput extends RuntimeHooks {
-  name: string;
+interface BrowserDefaults {
+  executable?: string;
+  preferBrowser?: string;
   args: string[];
   profileDir: string;
-  resolvedExecutable: string;
+}
+
+export interface LaunchRuntimeInput extends RuntimeHooks {
+  name: string;
+  browserDefaults: BrowserDefaults;
+  windows: RuntimeWindow[];
   actualMutexName: string;
   commands: RuntimeCommand[];
   logsDir?: string;
   debug: boolean;
   retryPolicy: RetryPolicy;
+}
+
+interface ManagedWindow {
+  id: string;
+  sessionKey: string;
+  state: "requested" | "open" | "closed" | "failed";
+  requestedByPid: number;
+  mode: "app" | "browser";
+  targets: string[];
+  url: string;
+  executable: string;
+  profileDir: string;
+  openedAt?: number;
+  closedAt?: number;
+  error?: string;
+  browserWindowId?: number;
+}
+
+interface ManagedSession {
+  key: string;
+  executable: string;
+  profileDir: string;
+  browserProcess: ChildProcess;
+  monitor: CDPMonitor;
+  targetToWindowId: Map<string, number>;
+  windowTargetCount: Map<number, number>;
+  requestIdsByWindowId: Map<number, Set<string>>;
+  state: "opening" | "open" | "closed" | "failed";
+  error?: string;
 }
 
 function waitForSpawnOutcome(
@@ -62,9 +99,7 @@ function waitForSpawnOutcome(
     const onError = (error: Error): void => {
       settle(() =>
         reject(
-          new Error(
-            `[${commandName}] Failed to spawn process: ${error.message}`,
-          ),
+          new Error(`[${commandName}] Failed to spawn process: ${error.message}`),
         ),
       );
     };
@@ -93,12 +128,15 @@ function waitForSpawnOutcome(
   });
 }
 
+function getSessionKey(executable: string, profileDir: string): string {
+  return `${executable}\u001f${profileDir}`;
+}
+
 export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void> {
   const {
     name,
-    args,
-    profileDir,
-    resolvedExecutable,
+    browserDefaults,
+    windows,
     actualMutexName,
     commands,
     logsDir,
@@ -109,15 +147,125 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     onError,
   } = input;
 
-  const processManager = new ProcessManager(logsDir, retryPolicy);
-  const cdpMonitor = new CDPMonitor();
-  const singleInstance = new SingleInstanceGuard(actualMutexName);
+  if (windows.length === 0) {
+    throw new Error("browser.windows must contain at least one window.");
+  }
 
-  let browserProcess: ChildProcess | null = null;
+  const processManager = new ProcessManager(logsDir, retryPolicy);
+  const singleInstance = new SingleInstanceGuard(actualMutexName);
+  const runtimeState = new RuntimeStateStore(name, actualMutexName);
+
   let instanceServer: { close: () => Promise<void> } | null = null;
   let isShuttingDown = false;
+  let windowCounter = 0;
   const ensuredCommandKeys = new Set<string>();
   const inflightCommandEnsures = new Map<string, Promise<void>>();
+  const commandState = new Map<string, { displayLabel: string; state: "running" | "failed" }>();
+  const sessions = new Map<string, ManagedSession>();
+  const managedWindows = new Map<string, ManagedWindow>();
+
+  const flushState = (): void => {
+    runtimeState.setCommands(
+      [...commandState.entries()].map(([identityKey, item]) => ({
+        identityKey,
+        displayLabel: item.displayLabel,
+        state: item.state,
+      })),
+    );
+
+    runtimeState.setSessions(
+      [...sessions.values()].map((session) => ({
+        key: session.key,
+        state: session.state,
+        executable: session.executable,
+        profileDir: session.profileDir,
+        activeWindows: [...session.windowTargetCount.values()].filter(
+          (count) => count > 0,
+        ).length,
+        error: session.error,
+      })),
+    );
+
+    runtimeState.setWindows(
+      [...managedWindows.values()].map((window) => ({
+        id: window.id,
+        state: window.state,
+        mode: window.mode,
+        targets: window.targets,
+        url: window.url,
+        executable: window.executable,
+        profileDir: window.profileDir,
+        sessionKey: window.sessionKey,
+        requestedByPid: window.requestedByPid,
+        openedAt: window.openedAt,
+        closedAt: window.closedAt,
+        error: window.error,
+      })),
+    );
+  };
+
+  const allManagedClosed = (): boolean => {
+    for (const window of managedWindows.values()) {
+      if (window.state === "requested" || window.state === "open") {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const maybeShutdownWhenClosed = (): void => {
+    if (!isShuttingDown && allManagedClosed()) {
+      void shutdown();
+    }
+  };
+
+  const registerTarget = async (
+    session: ManagedSession,
+    targetId: string,
+  ): Promise<void> => {
+    if (session.state !== "open" && session.state !== "opening") return;
+    if (session.targetToWindowId.has(targetId)) return;
+    try {
+      const windowId = await session.monitor.getWindowIdForTarget(targetId);
+      session.targetToWindowId.set(targetId, windowId);
+      const next = (session.windowTargetCount.get(windowId) ?? 0) + 1;
+      session.windowTargetCount.set(windowId, next);
+      flushState();
+    } catch {
+      // Ignore race when a target disappears before lookup.
+    }
+  };
+
+  const closeTrackedWindow = (windowId: number): void => {
+    const requestIds = sessionRequestIdsByWindowId(windowId);
+    if (!requestIds) return;
+    for (const requestId of requestIds) {
+      const tracked = managedWindows.get(requestId);
+      if (!tracked) continue;
+      tracked.state = "closed";
+      tracked.closedAt = Date.now();
+      managedWindows.set(requestId, tracked);
+    }
+    removeSessionRequestMapping(windowId);
+    flushState();
+    maybeShutdownWhenClosed();
+  };
+
+  const sessionRequestIdsByWindowId = (windowId: number): Set<string> | null => {
+    for (const session of sessions.values()) {
+      const ids = session.requestIdsByWindowId.get(windowId);
+      if (ids) return ids;
+    }
+    return null;
+  };
+
+  const removeSessionRequestMapping = (windowId: number): void => {
+    for (const session of sessions.values()) {
+      if (session.requestIdsByWindowId.has(windowId)) {
+        session.requestIdsByWindowId.delete(windowId);
+      }
+    }
+  };
 
   const onCommandRetryExhausted = (displayLabel: string): void => {
     const msg =
@@ -125,6 +273,12 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
       `${retryPolicy.windowMs}ms - leaving dead.`;
     console.error(msg);
     showNotification(name, msg);
+    for (const [key, entry] of commandState.entries()) {
+      if (entry.displayLabel === displayLabel) {
+        commandState.set(key, { displayLabel, state: "failed" });
+      }
+    }
+    flushState();
   };
 
   async function ensureCommand(
@@ -146,6 +300,11 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
           );
           if (reachable) {
             ensuredCommandKeys.add(key);
+            commandState.set(key, {
+              displayLabel: command.displayLabel,
+              state: "running",
+            });
+            flushState();
             return;
           }
         } else if (ensuredCommandKeys.has(key)) {
@@ -160,12 +319,15 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
         await processManager.freePort(Number.parseInt(port, 10));
       }
 
-      const managedChild = processManager.startWithRetry({
-        ...command.config,
-        identityKey: command.identityKey,
-        displayLabel: command.displayLabel,
-        logKey: command.logKey,
-      }, onCommandRetryExhausted);
+      const managedChild = processManager.startWithRetry(
+        {
+          ...command.config,
+          identityKey: command.identityKey,
+          displayLabel: command.displayLabel,
+          logKey: command.logKey,
+        },
+        onCommandRetryExhausted,
+      );
       await waitForSpawnOutcome(managedChild, command.displayLabel);
 
       if (command.config.portCheck) {
@@ -184,6 +346,8 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
 
       await new Promise<void>((r) => setTimeout(r, 500));
       ensuredCommandKeys.add(key);
+      commandState.set(key, { displayLabel: command.displayLabel, state: "running" });
+      flushState();
     })();
 
     inflightCommandEnsures.set(key, run);
@@ -194,11 +358,220 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     }
   }
 
+  const waitForWindowId = async (
+    session: ManagedSession,
+    beforeTargetIds: Set<string>,
+    timeoutMs = 10000,
+  ): Promise<number | null> => {
+    const start = Date.now();
+
+    while (Date.now() - start < timeoutMs) {
+      for (const targetId of session.monitor.pageTargets.keys()) {
+        if (!beforeTargetIds.has(targetId)) {
+          const windowId = session.targetToWindowId.get(targetId);
+          if (windowId !== undefined) return windowId;
+        }
+      }
+      await new Promise<void>((r) => setTimeout(r, 120));
+    }
+
+    if (beforeTargetIds.size === 0) {
+      for (const targetId of session.monitor.pageTargets.keys()) {
+        const windowId = session.targetToWindowId.get(targetId);
+        if (windowId !== undefined) return windowId;
+      }
+    }
+
+    return null;
+  };
+
+  const createManagedSession = async (
+    executable: string,
+    profileDir: string,
+    window: RuntimeWindow,
+  ): Promise<ManagedSession> => {
+    ensureProfileDir(profileDir);
+    cleanStaleLocks(profileDir);
+
+    const browserArgs = buildBrowserArgs(
+      buildWindowLaunchArgs(window),
+      profileDir,
+      executable,
+    );
+
+    const browserProcess = spawn(executable, browserArgs, {
+      windowsHide: true,
+      detached: process.platform !== "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const monitor = new CDPMonitor();
+    const sessionKey = getSessionKey(executable, profileDir);
+    const session: ManagedSession = {
+      key: sessionKey,
+      executable,
+      profileDir,
+      browserProcess,
+      monitor,
+      targetToWindowId: new Map<string, number>(),
+      windowTargetCount: new Map<number, number>(),
+      requestIdsByWindowId: new Map<number, Set<string>>(),
+      state: "opening",
+    };
+
+    monitor.onPageTargetCreated((target) => {
+      void registerTarget(session, target.targetId);
+    });
+
+    monitor.onPageTargetDestroyed((targetId) => {
+      const windowId = session.targetToWindowId.get(targetId);
+      if (windowId === undefined) return;
+
+      session.targetToWindowId.delete(targetId);
+      const nextCount = (session.windowTargetCount.get(windowId) ?? 1) - 1;
+      if (nextCount <= 0) {
+        session.windowTargetCount.delete(windowId);
+        closeTrackedWindow(windowId);
+      } else {
+        session.windowTargetCount.set(windowId, nextCount);
+      }
+      flushState();
+    });
+
+    browserProcess.on("error", (err: Error) => {
+      session.state = "failed";
+      session.error = err.message;
+      flushState();
+      showNotification(name, `Failed to start browser: ${err.message}`);
+    });
+
+    await monitor.connect(browserProcess, { timeout: 15000, profileDir });
+    session.state = "open";
+
+    if (debug) {
+      console.log(
+        `CDP connected for session ${session.key}. Tracking ${monitor.pageTargets.size} page target(s).`,
+      );
+    }
+
+    for (const targetId of monitor.pageTargets.keys()) {
+      await registerTarget(session, targetId);
+    }
+
+    monitor.onClose(() => {
+      session.state = "closed";
+      flushState();
+      const requestIds = [...managedWindows.keys()].filter(
+        (id) => managedWindows.get(id)?.sessionKey === session.key,
+      );
+      for (const requestId of requestIds) {
+        const tracked = managedWindows.get(requestId);
+        if (!tracked || tracked.state === "closed" || tracked.state === "failed") {
+          continue;
+        }
+        tracked.state = "closed";
+        tracked.closedAt = Date.now();
+        managedWindows.set(requestId, tracked);
+      }
+      flushState();
+      maybeShutdownWhenClosed();
+    });
+
+    return session;
+  };
+
+  const spawnWindowIntoSession = async (
+    session: ManagedSession,
+    window: RuntimeWindow,
+  ): Promise<void> => {
+    const args = buildWindowLaunchArgs(window);
+    const focusArgs = [...args, `--user-data-dir=${session.profileDir}`];
+    const proc = spawn(session.executable, focusArgs, {
+      windowsHide: true,
+      detached: true,
+      stdio: "ignore",
+    });
+    proc.on("error", (err) => {
+      console.error(`Failed to open app window: ${err.message}`);
+    });
+    proc.unref();
+  };
+
+  const openManagedWindow = async (
+    window: RuntimeWindow,
+    requestedByPid: number,
+  ): Promise<void> => {
+    const resolvedExecutable = resolveBrowserExecutable({
+      executable: window.executable,
+      preferBrowser: window.preferBrowser,
+      logSelection: false,
+    });
+    const profileDir = window.profileDir ?? browserDefaults.profileDir;
+    const sessionKey = getSessionKey(resolvedExecutable, profileDir);
+    const requestId = `window-${++windowCounter}`;
+
+    managedWindows.set(requestId, {
+      id: requestId,
+      sessionKey,
+      state: "requested",
+      requestedByPid,
+      mode: window.mode,
+      targets: [...window.targets],
+      url: window.targets[0],
+      executable: resolvedExecutable,
+      profileDir,
+    });
+    flushState();
+
+    let session = sessions.get(sessionKey);
+    let beforeTargets = new Set<string>();
+
+    if (!session) {
+      session = await createManagedSession(resolvedExecutable, profileDir, window);
+      sessions.set(sessionKey, session);
+    } else {
+      beforeTargets = new Set(session.monitor.pageTargets.keys());
+      await spawnWindowIntoSession(session, window);
+    }
+
+    const windowId = await waitForWindowId(session, beforeTargets);
+    if (windowId === null) {
+      const tracked = managedWindows.get(requestId);
+      if (tracked) {
+        tracked.state = "failed";
+        tracked.error = "Timed out waiting for browser window target.";
+        managedWindows.set(requestId, tracked);
+        flushState();
+      }
+      return;
+    }
+
+    const requestSet = session.requestIdsByWindowId.get(windowId) ?? new Set<string>();
+    requestSet.add(requestId);
+    session.requestIdsByWindowId.set(windowId, requestSet);
+
+    const tracked = managedWindows.get(requestId);
+    if (tracked) {
+      tracked.state = "open";
+      tracked.browserWindowId = windowId;
+      tracked.openedAt = Date.now();
+      managedWindows.set(requestId, tracked);
+      flushState();
+    }
+  };
+
+  async function openWindows(windowsToOpen: RuntimeWindow[], requestedByPid: number): Promise<void> {
+    for (const window of windowsToOpen) {
+      await openManagedWindow(window, requestedByPid);
+    }
+    maybeShutdownWhenClosed();
+  }
+
   async function handleIPCRequest(request: InstanceIPCRequest): Promise<{
     ok: boolean;
     error?: string;
   }> {
-    if (request.type !== "ensure-commands") {
+    if (request.type !== "ensure-and-open") {
       return { ok: false, error: `Unknown request type: ${request.type}` };
     }
 
@@ -206,19 +579,37 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     if (!Array.isArray(commandsRaw)) {
       return { ok: false, error: "Invalid payload: commands must be an array" };
     }
+    const windowsRaw = request.windows;
+    if (!Array.isArray(windowsRaw)) {
+      return { ok: false, error: "Invalid payload: windows must be an array" };
+    }
 
     const parsedCommands: RuntimeCommand[] = [];
     for (let i = 0; i < commandsRaw.length; i++) {
       const raw = commandsRaw[i];
       try {
-        const parsed = parseIPCCommand(raw, i);
-        parsedCommands.push(parsed);
+        parsedCommands.push(parseIPCCommand(raw, i));
       } catch (error) {
         const errorMessage =
           error instanceof Error ? error.message : String(error);
         return {
           ok: false,
-          error: `Invalid command in ensure-commands payload: ${errorMessage}`,
+          error: `Invalid command in ensure payload: ${errorMessage}`,
+        };
+      }
+    }
+
+    const parsedWindows: RuntimeWindow[] = [];
+    for (let i = 0; i < windowsRaw.length; i++) {
+      const raw = windowsRaw[i];
+      try {
+        parsedWindows.push(parseIPCWindow(raw, i));
+      } catch (error) {
+        const errorMessage =
+          error instanceof Error ? error.message : String(error);
+        return {
+          ok: false,
+          error: `Invalid window in open payload: ${errorMessage}`,
         };
       }
     }
@@ -227,6 +618,8 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
       await ensureCommand(command, "ensure");
     }
 
+    await openWindows(parsedWindows, process.pid);
+
     return { ok: true };
   }
 
@@ -234,21 +627,21 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     if (isShuttingDown) return;
     isShuttingDown = true;
 
+    runtimeState.setStatus("shutting-down");
     console.log(`Shutting down ${name}...`);
 
-    await cdpMonitor.disconnect();
-
-    if (browserProcess?.pid) {
-      try {
-        if (process.platform === "win32") {
-          await processManager.execCmd(
-            `taskkill /PID ${browserProcess.pid} /T /F`,
-          );
-        } else {
-          process.kill(-browserProcess.pid, "SIGTERM");
+    for (const session of sessions.values()) {
+      await session.monitor.disconnect();
+      if (session.browserProcess.pid) {
+        try {
+          if (process.platform === "win32") {
+            await processManager.execCmd(`taskkill /PID ${session.browserProcess.pid} /T /F`);
+          } else {
+            process.kill(-session.browserProcess.pid, "SIGTERM");
+          }
+        } catch {
+          // Ignore already-dead browser process.
         }
-      } catch {
-        // Ignore — process may already be dead.
       }
     }
 
@@ -257,13 +650,20 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
       try {
         await instanceServer.close();
       } catch {
-        // Ignore IPC teardown failure during shutdown.
+        // Ignore IPC teardown errors.
       }
       instanceServer = null;
     }
     singleInstance.release();
 
-    await new Promise<void>((r) => setTimeout(r, 500));
+    if (onClose) {
+      await onClose();
+    }
+
+    runtimeState.setStatus("stopped");
+    runtimeState.cleanup();
+
+    await new Promise<void>((r) => setTimeout(r, 300));
     process.exit(0);
   }
 
@@ -271,6 +671,7 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     const err = reason instanceof Error ? reason : new Error(String(reason));
     console.error("UnhandledRejection:", reason);
     showNotification(name, `Unhandled promise rejection: ${err.message}`);
+    runtimeState.setStatus("error", err.message);
     if (onError) onError(err);
     void shutdown();
   });
@@ -278,6 +679,7 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
   process.on("uncaughtException", (err) => {
     console.error("UncaughtException:", err);
     showNotification(name, `Uncaught exception: ${err.message}`);
+    runtimeState.setStatus("error", err.message);
     if (onError) onError(err);
     void shutdown();
   });
@@ -285,158 +687,73 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
-  async function openApp(): Promise<ChildProcess> {
-    const maxAttempts = 2;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const browserArgs = buildBrowserArgs(
-        args,
-        profileDir,
-        resolvedExecutable,
-      );
-
-      const proc = spawn(resolvedExecutable, browserArgs, {
-        windowsHide: true,
-        detached: process.platform !== "win32",
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-
-      proc.on("error", (err: Error) => {
-        console.error(`Failed to start browser: ${err.message}`);
-        if (onError) onError(err);
-        void shutdown();
-      });
-
-      type RaceResult =
-        | { exited: true; code: number | null }
-        | { exited: false };
-      const raceResult = await Promise.race<RaceResult>([
-        new Promise<RaceResult>((resolve) => {
-          proc.once("exit", (code) => resolve({ exited: true, code }));
-        }),
-        new Promise<RaceResult>((resolve) =>
-          setTimeout(() => resolve({ exited: false }), 3000),
-        ),
-      ]);
-
-      if (!raceResult.exited) {
-        browserProcess = proc;
-        return proc;
-      }
-
-      console.log(
-        `Browser exited immediately (code ${raceResult.code}, attempt ${attempt}/${maxAttempts}).`,
-      );
-
-      if (attempt < maxAttempts) {
-        console.log("Resetting browser profile and retrying...");
-        try {
-          fs.rmSync(profileDir, { recursive: true, force: true });
-        } catch {
-          // Best-effort cleanup
-        }
-        ensureProfileDir(profileDir);
-        cleanStaleLocks(profileDir);
-      }
-    }
-
-    throw new Error(
-      "Browser exited immediately after launch. " +
-        "The profile directory may be corrupted or locked by another process.",
-    );
-  }
+  runtimeState.setStatus("starting");
 
   const anotherRunning = await singleInstance.isAnotherInstanceRunning();
   if (anotherRunning) {
-    console.log(
-      `${name} is already running. Opening app window and exiting...`,
-    );
-
-    if (commands.length > 0) {
-      try {
-        const response = await sendInstanceRequest(
-          actualMutexName,
-          {
-            type: "ensure-commands",
-            commands: commands.map((command) => command.config),
-          },
-          120000,
-        );
-        if (!response.ok) {
-          const actionableMsg = classifyEnsureActionableError(
-            response.error ?? "unknown error",
-          );
-          if (actionableMsg) {
-            showNotification(name, actionableMsg);
-          }
-          console.warn(
-            `Could not ensure shared commands in running instance: ${response.error ?? "unknown error"}`,
-          );
-        }
-      } catch (error) {
-        console.warn(
-          "Could not reach running instance to ensure commands. " +
-            "Opening app window without shared ensure.",
-          error,
-        );
-      }
-    }
+    console.log(`${name} is already running. Requesting windows and exiting...`);
 
     try {
-      const focusArgs = [...args, `--user-data-dir=${profileDir}`];
-      const proc = spawn(resolvedExecutable, focusArgs, {
-        windowsHide: true,
-        detached: true,
-        stdio: "ignore",
-      });
-      proc.on("error", (err) => {
-        console.error(`Failed to open app window: ${err.message}`);
-      });
-      proc.unref();
-    } catch (err) {
-      console.error(`Failed to spawn browser: ${err}`);
+      const response = await sendInstanceRequest(
+        actualMutexName,
+        {
+          type: "ensure-and-open",
+          commands: commands.map((command) => command.config),
+          windows: windows.map((window) => ({
+            mode: window.mode,
+            ...(window.targets.length === 1
+              ? { url: window.targets[0] }
+              : { urls: window.targets }),
+            executable: window.executable,
+            preferBrowser: window.preferBrowser,
+            args: window.args,
+            profileDir: window.profileDir,
+          })),
+        },
+        120000,
+      );
+
+      if (!response.ok) {
+        const actionableMsg = classifyEnsureActionableError(
+          response.error ?? "unknown error",
+        );
+        if (actionableMsg) {
+          showNotification(name, actionableMsg);
+        }
+        console.warn(
+          `Could not ensure/open in running instance: ${response.error ?? "unknown error"}`,
+        );
+      }
+    } catch (error) {
+      console.warn(
+        "Could not reach running instance for ensure/open request.",
+        error,
+      );
     }
 
+    runtimeState.setStatus("stopped");
+    runtimeState.cleanup();
     return;
   }
 
   const acquired = await singleInstance.acquire();
   if (!acquired) {
     console.log(`${name} is already running (lock held). Exiting...`);
+    runtimeState.setStatus("stopped");
+    runtimeState.cleanup();
     return;
   }
 
   try {
-    instanceServer = await startInstanceServer(
-      actualMutexName,
-      handleIPCRequest,
-    );
+    instanceServer = await startInstanceServer(actualMutexName, handleIPCRequest);
 
     for (const command of commands) {
       await ensureCommand(command, "strict");
     }
 
-    ensureProfileDir(profileDir);
-    cleanStaleLocks(profileDir);
+    await openWindows(windows, process.pid);
 
-    console.log(`Opening ${name}...`);
-    browserProcess = await openApp();
-
-    await cdpMonitor.connect(browserProcess, { timeout: 15000, profileDir });
-
-    if (debug) {
-      console.log(
-        `CDP connected. Tracking ${cdpMonitor.pageTargets.size} page target(s).`,
-      );
-    }
-
-    cdpMonitor.onClose(async () => {
-      console.log(`Browser closed for ${name}`);
-      if (onClose) {
-        await onClose();
-      }
-      await shutdown();
-    });
+    runtimeState.setStatus("running");
 
     if (onReady) {
       onReady();
@@ -447,6 +764,7 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error(`Error starting ${name}:`, error);
     showNotification(name, errorMessage);
+    runtimeState.setStatus("error", errorMessage);
     if (onError) {
       onError(error instanceof Error ? error : new Error(String(error)));
     }

@@ -9,6 +9,38 @@ export interface RetryOptions {
   restartDelayMs?: number;
 }
 
+export interface BrowserWindowConfig {
+  /** Launch mode: app window or regular browser window. */
+  mode?: "app" | "browser";
+  /** Single URL target (shorthand for `urls: [url]`). */
+  url?: string;
+  /** URL targets. For browser mode, entries open as tabs in one window. */
+  urls?: string[];
+  /** Absolute path to a Chromium-based browser binary. */
+  executable?: string;
+  /** Preferred browser name substring, e.g. "chrome" or "edge". */
+  preferBrowser?: string;
+  /** Extra CLI arguments forwarded to the browser process. */
+  args?: string[];
+  /** Custom browser profile directory for this window/session. */
+  profileDir?: string;
+}
+
+export type BrowserWindowInput = string | BrowserWindowConfig;
+
+export interface BrowserConfig {
+  /** Absolute path to a Chromium-based browser binary. */
+  executable?: string;
+  /** Preferred browser name substring, e.g. "chrome" or "edge". */
+  preferBrowser?: string;
+  /** Extra CLI arguments forwarded to browser windows by default. */
+  args?: string[];
+  /** Default browser profile directory shared by windows unless overridden. */
+  profileDir?: string;
+  /** Windows to open for this launcher invocation. */
+  windows?: BrowserWindowInput[];
+}
+
 /**
  * A background service to start before the browser is opened.
  *
@@ -48,4 +80,16 @@ export interface RuntimeCommand {
   identityKey: string;
   displayLabel: string;
   logKey: string;
+}
+
+export interface RuntimeWindow {
+  requested: BrowserWindowConfig;
+  mode: "app" | "browser";
+  targets: string[];
+  executable?: string;
+  preferBrowser?: string;
+  args: string[];
+  profileDir?: string;
+  identityKey: string;
+  displayLabel: string;
 }

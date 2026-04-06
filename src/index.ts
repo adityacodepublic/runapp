@@ -1,18 +1,20 @@
 import os from "node:os";
 import path from "node:path";
-import { resolveBrowserExecutable } from "./lib/launch/browser.js";
 import { reportAndExit } from "./lib/launch/errors.js";
 import { handleShortcutLifecycle } from "./lib/launch/lifecycle.js";
 import { runLaunchRuntime } from "./lib/launch/runtime.js";
 import { getReservedShortcutDir } from "./lib/shortcut-path.js";
 import {
+  normalizeBrowserConfig,
   normalizeCommandList,
   validateRetryOptions,
 } from "./lib/launch/validation.js";
 import type {
+  BrowserConfig,
   CommandConfig,
   RetryOptions,
   RuntimeCommand,
+  RuntimeWindow,
 } from "./lib/launch/types.js";
 import type { RetryPolicy } from "./lib/process-manager.js";
 
@@ -27,7 +29,13 @@ export { detectBrowsers, findBrowser } from "./lib/browser-detector.js";
  * Re-exported from process-manager so there is a single source of truth.
  */
 export type { PortCheck } from "./lib/process-manager.js";
-export type { CommandConfig, RetryOptions } from "./lib/launch/types.js";
+export type {
+  BrowserConfig,
+  BrowserWindowConfig,
+  BrowserWindowInput,
+  CommandConfig,
+  RetryOptions,
+} from "./lib/launch/types.js";
 
 /**
  * Options for `launchApp`.
@@ -41,23 +49,10 @@ export interface LaunchAppOptions {
    */
   mutexName?: string;
   /**
-   * Absolute path to the Chromium-based browser binary.
-   * Auto-detected when omitted.
+   * Browser defaults and per-launch window declarations.
+   * Window-level config can override these defaults.
    */
-  executable?: string;
-  /**
-   * Case-insensitive substring matched against detected browser names
-   * (e.g. `"helium"`, `"chrome"`, `"edge"`).
-   * Throws an error if the preferred browser is unsupported or not installed.
-   */
-  preferBrowser?: string;
-  /** Extra CLI arguments forwarded to the browser. */
-  args?: string[];
-  /**
-   * Custom browser profile directory.
-   * Defaults to `<shortcut-internal-dir>/browser-profile`.
-   */
-  profileDir?: string;
+  browser?: BrowserConfig;
   /** Path to an icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`). */
   icon?: string;
   /** Background services to start before the browser is opened. */
@@ -82,10 +77,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const {
     name,
     mutexName,
-    executable,
-    preferBrowser,
-    args = [],
-    profileDir: customProfileDir,
+    browser: browserInput,
     icon,
     commands: commandsInput = [],
     retry: retryInput,
@@ -100,9 +92,17 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   // unregister shortcut flows) report config errors consistently.
   let commands: RuntimeCommand[];
   let retryPolicy: RetryPolicy;
+  let browser: {
+    executable?: string;
+    preferBrowser?: string;
+    args: string[];
+    profileDir?: string;
+    windows: RuntimeWindow[];
+  };
   try {
     commands = normalizeCommandList(commandsInput, "commands");
     retryPolicy = validateRetryOptions(retryInput);
+    browser = normalizeBrowserConfig(browserInput, "browser");
   } catch (error) {
     reportAndExit(error);
     return;
@@ -113,20 +113,16 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     name,
     mutexName,
     icon,
-    executable,
-    preferBrowser,
+    executable: browser.executable,
+    preferBrowser: browser.preferBrowser,
     argv: process.argv,
   });
   if (handledLifecycle) {
     return;
   }
 
-  // Resolve browser executable — auto-detect if not provided
-  let resolvedExecutable: string;
-  try {
-    resolvedExecutable = resolveBrowserExecutable({ executable, preferBrowser });
-  } catch (error) {
-    reportAndExit(error);
+  if (browser.windows.length === 0) {
+    reportAndExit(new Error("browser.windows must contain at least one window."));
     return;
   }
 
@@ -136,8 +132,8 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
   // Compute persistent profile directory
   const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : undefined;
-  const profileDir = customProfileDir
-    ? customProfileDir
+  const profileDir = browser.profileDir
+    ? browser.profileDir
     : scriptPath
       ? path.join(
           getReservedShortcutDir(mutexName || name, scriptPath),
@@ -153,9 +149,13 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
   await runLaunchRuntime({
     name,
-    args,
-    profileDir,
-    resolvedExecutable,
+    browserDefaults: {
+      executable: browser.executable,
+      preferBrowser: browser.preferBrowser,
+      args: browser.args,
+      profileDir,
+    },
+    windows: browser.windows,
     actualMutexName,
     commands,
     logsDir,
