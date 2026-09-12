@@ -41,8 +41,7 @@ await launchApp({
 2. **Spawn windows** - launches requested `browser.windows` in app or browser mode
 3. **Monitor process tree** - tracks browser and all child processes
 4. **Auto-cleanup** - stops all services when all managed windows/sessions close
-5. **System tray** (Windows only) - visual indicator with click-to-stop
-6. **Shared-instance command ensure** - when another launcher with the same `name` starts, it can ask the running instance to start missing services before opening a new window
+5. **Shared-instance command ensure** - when another launcher with the same `name` starts, it can ask the running instance to start missing services before opening a new window
 
 ## Options
 
@@ -51,7 +50,7 @@ await launchApp({
 | `name`      | string  | ✓        | Application name; scripts with the same `name` share one launcher instance                               |
 | `mode`      | string  |          | `window` \/ `service` \/ `detached`; inferred to window/service when omitted                              |
 | `browser`   | object  |          | Browser defaults and windows; required only in `window` mode                                               |
-| `icon`      | string  |          | Path to icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`) used for shortcut/tray assets      |
+| `icon`      | string  |          | Path to icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`) used for shortcut assets            |
 | `commands`  | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance |
 | `retry`     | object  |          | Global retry policy for crashed background services (`maxCrashes`, `windowMs`, `restartDelayMs`)         |
 | `logsDir`   | string  |          | Log directory (omit to disable logging)                                                                   |
@@ -173,7 +172,6 @@ It uses a fixed-window failure budget (`maxCrashes` within `windowMs`), not a sl
 - ✓ **Sequential startup** - Commands start one after another
 - ✓ **Port checking** - Waits for services to be ready
 - ✓ **Process tree monitoring** - Detects when browser actually exits
-- ✓ **System tray** - Visual indicator with click-to-stop (Windows only)
 - ✓ **Graceful shutdown** - SIGINT/SIGTERM handling
 - ✓ **Process cleanup** - Kills entire process tree
 
