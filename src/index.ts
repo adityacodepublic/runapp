@@ -12,6 +12,7 @@ import {
 import type {
   BrowserConfig,
   CommandConfig,
+  LaunchMode,
   RetryOptions,
   RuntimeCommand,
   RuntimeWindow,
@@ -34,6 +35,7 @@ export type {
   BrowserWindowConfig,
   BrowserWindowInput,
   CommandConfig,
+  LaunchMode,
   RetryOptions,
 } from "./lib/launch/types.js";
 
@@ -48,6 +50,13 @@ export interface LaunchAppOptions {
    * Auto-derived from `name` if not provided.
    */
   mutexName?: string;
+  /**
+   * Launch mode. If omitted, inferred as:
+   * - `window` when browser.windows is non-empty
+   * - `service` when commands are provided and no windows
+   * Detached mode is never inferred and must be explicit.
+   */
+  mode?: LaunchMode;
   /**
    * Browser defaults and per-launch window declarations.
    * Window-level config can override these defaults.
@@ -77,6 +86,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   const {
     name,
     mutexName,
+    mode: modeInput,
     browser: browserInput,
     icon,
     commands: commandsInput = [],
@@ -92,6 +102,8 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
   // unregister shortcut flows) report config errors consistently.
   let commands: RuntimeCommand[];
   let retryPolicy: RetryPolicy;
+  let mode: LaunchMode;
+  let modeSource: "explicit" | "inferred";
   let browser: {
     executable?: string;
     preferBrowser?: string;
@@ -103,6 +115,46 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     commands = normalizeCommandList(commandsInput, "commands");
     retryPolicy = validateRetryOptions(retryInput);
     browser = normalizeBrowserConfig(browserInput, "browser");
+    if (modeInput !== undefined) {
+      if (modeInput !== "window" && modeInput !== "service" && modeInput !== "detached") {
+        throw new Error("mode must be one of: window, service, detached.");
+      }
+      mode = modeInput;
+      modeSource = "explicit";
+    } else if (browserInput !== undefined && browser.windows.length > 0) {
+      mode = "window";
+      modeSource = "inferred";
+    } else if (commands.length > 0) {
+      mode = "service";
+      modeSource = "inferred";
+    } else {
+      throw new Error(
+        "Cannot infer mode: provide mode explicitly, or configure browser.windows for window mode, or commands for service mode.",
+      );
+    }
+
+    if (mode !== "detached" && browserInput && browser.windows.length === 0) {
+      throw new Error(
+        "browser.windows must contain at least one window when browser is provided. Remove browser for service mode or add windows for window mode.",
+      );
+    }
+
+    if (mode === "window" && browser.windows.length === 0) {
+      throw new Error("mode='window' requires browser.windows with at least one entry.");
+    }
+
+    if (mode === "service" && commands.length === 0) {
+      throw new Error("mode='service' requires commands with at least one entry.");
+    }
+
+    if (mode === "detached") {
+      if (browserInput !== undefined) {
+        throw new Error("mode='detached' does not support browser config.");
+      }
+      if (commands.length === 0) {
+        throw new Error("mode='detached' requires commands with at least one entry.");
+      }
+    }
   } catch (error) {
     reportAndExit(error);
     return;
@@ -121,10 +173,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
     return;
   }
 
-  if (browser.windows.length === 0) {
-    reportAndExit(new Error("browser.windows must contain at least one window."));
-    return;
-  }
+  console.log(`Mode: ${mode} (${modeSource})`);
 
   // Generate mutex name if not provided
   const actualMutexName =
@@ -149,6 +198,7 @@ export async function launchApp(options: LaunchAppOptions): Promise<void> {
 
   await runLaunchRuntime({
     name,
+    mode,
     browserDefaults: {
       executable: browser.executable,
       preferBrowser: browser.preferBrowser,

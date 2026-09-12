@@ -19,7 +19,7 @@ import {
   parseIPCCommand,
   parseIPCWindow,
 } from "./validation.js";
-import type { RuntimeCommand, RuntimeWindow } from "./types.js";
+import type { LaunchMode, RuntimeCommand, RuntimeWindow } from "./types.js";
 
 interface RuntimeHooks {
   onReady?: () => void;
@@ -36,6 +36,7 @@ interface BrowserDefaults {
 
 export interface LaunchRuntimeInput extends RuntimeHooks {
   name: string;
+  mode: LaunchMode;
   browserDefaults: BrowserDefaults;
   windows: RuntimeWindow[];
   actualMutexName: string;
@@ -135,6 +136,7 @@ function getSessionKey(executable: string, profileDir: string): string {
 export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void> {
   const {
     name,
+    mode,
     browserDefaults,
     windows,
     actualMutexName,
@@ -147,13 +149,32 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     onError,
   } = input;
 
+  const processManager = new ProcessManager(logsDir, retryPolicy);
+
+  if (mode === "detached") {
+    runtimeStateDetached(name, actualMutexName, commands, processManager, onError);
+    return;
+  }
+
+  if (mode === "service") {
+    await runtimeServiceMode({
+      name,
+      actualMutexName,
+      commands,
+      processManager,
+      onReady,
+      onClose,
+      onError,
+    });
+    return;
+  }
+
   if (windows.length === 0) {
     throw new Error("browser.windows must contain at least one window.");
   }
 
-  const processManager = new ProcessManager(logsDir, retryPolicy);
   const singleInstance = new SingleInstanceGuard(actualMutexName);
-  const runtimeState = new RuntimeStateStore(name, actualMutexName);
+  const runtimeState = new RuntimeStateStore(name, actualMutexName, mode);
 
   let instanceServer: { close: () => Promise<void> } | null = null;
   let isShuttingDown = false;
@@ -570,7 +591,17 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
   async function handleIPCRequest(request: InstanceIPCRequest): Promise<{
     ok: boolean;
     error?: string;
+    status?: string;
   }> {
+    if (request.type === "stop-owner") {
+      void shutdown();
+      return { ok: true };
+    }
+
+    if (request.type === "get-status") {
+      return { ok: true, status: "running" };
+    }
+
     if (request.type !== "ensure-and-open") {
       return { ok: false, error: `Unknown request type: ${request.type}` };
     }
@@ -661,7 +692,6 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     }
 
     runtimeState.setStatus("stopped");
-    runtimeState.cleanup();
 
     await new Promise<void>((r) => setTimeout(r, 300));
     process.exit(0);
@@ -671,7 +701,7 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     const err = reason instanceof Error ? reason : new Error(String(reason));
     console.error("UnhandledRejection:", reason);
     showNotification(name, `Unhandled promise rejection: ${err.message}`);
-    runtimeState.setStatus("error", err.message);
+    runtimeState.setStatus("failed", err.message);
     if (onError) onError(err);
     void shutdown();
   });
@@ -679,7 +709,7 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
   process.on("uncaughtException", (err) => {
     console.error("UncaughtException:", err);
     showNotification(name, `Uncaught exception: ${err.message}`);
-    runtimeState.setStatus("error", err.message);
+    runtimeState.setStatus("failed", err.message);
     if (onError) onError(err);
     void shutdown();
   });
@@ -732,7 +762,6 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     }
 
     runtimeState.setStatus("stopped");
-    runtimeState.cleanup();
     return;
   }
 
@@ -740,7 +769,6 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
   if (!acquired) {
     console.log(`${name} is already running (lock held). Exiting...`);
     runtimeState.setStatus("stopped");
-    runtimeState.cleanup();
     return;
   }
 
@@ -764,10 +792,231 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error(`Error starting ${name}:`, error);
     showNotification(name, errorMessage);
-    runtimeState.setStatus("error", errorMessage);
+    runtimeState.setStatus("failed", errorMessage);
     if (onError) {
       onError(error instanceof Error ? error : new Error(String(error)));
     }
     await shutdown();
   }
+}
+
+function runtimeStateDetached(
+  name: string,
+  actualMutexName: string,
+  commands: RuntimeCommand[],
+  processManager: ProcessManager,
+  onError?: (error: Error) => void,
+): void {
+  const runtimeState = new RuntimeStateStore(name, actualMutexName, "detached");
+  runtimeState.setStatus("starting");
+  runtimeState.setCommands(
+    commands.map((command) => ({
+      identityKey: command.identityKey,
+      displayLabel: command.displayLabel,
+      state: "ensured",
+    })),
+  );
+
+  for (const command of commands) {
+    try {
+      processManager.start({
+        ...command.config,
+        identityKey: command.identityKey,
+        displayLabel: command.displayLabel,
+        logKey: command.logKey,
+      });
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      runtimeState.setStatus("failed", err.message);
+      if (onError) onError(err);
+      return;
+    }
+  }
+
+  runtimeState.setStatus("detached", undefined, "detached-launch");
+}
+
+async function runtimeServiceMode(input: {
+  name: string;
+  actualMutexName: string;
+  commands: RuntimeCommand[];
+  processManager: ProcessManager;
+  onReady?: () => void;
+  onClose?: () => Promise<void> | void;
+  onError?: (error: Error) => void;
+}): Promise<void> {
+  const {
+    name,
+    actualMutexName,
+    commands,
+    processManager,
+    onReady,
+    onClose,
+    onError,
+  } = input;
+
+  const runtimeState = new RuntimeStateStore(name, actualMutexName, "service");
+  const singleInstance = new SingleInstanceGuard(actualMutexName);
+  let instanceServer: { close: () => Promise<void> } | null = null;
+  let shuttingDown = false;
+  const ensuredCommandKeys = new Set<string>();
+  const commandState = new Map<string, "running" | "failed">();
+
+  const flushCommandState = (): void => {
+    runtimeState.setCommands(
+      commands.map((command) => ({
+        identityKey: command.identityKey,
+        displayLabel: command.displayLabel,
+        state: commandState.get(command.identityKey) ?? "stopped",
+      })),
+    );
+  };
+
+  const ensureCommand = async (command: RuntimeCommand): Promise<void> => {
+    if (ensuredCommandKeys.has(command.identityKey)) {
+      commandState.set(command.identityKey, "running");
+      flushCommandState();
+      return;
+    }
+
+    if (command.config.portCheck) {
+      const reachable = await processManager.checkPortOpen(command.config.portCheck.url);
+      if (reachable) {
+        ensuredCommandKeys.add(command.identityKey);
+        commandState.set(command.identityKey, "running");
+        flushCommandState();
+        return;
+      }
+    }
+
+    const managedChild = processManager.startWithRetry(
+      {
+        ...command.config,
+        identityKey: command.identityKey,
+        displayLabel: command.displayLabel,
+        logKey: command.logKey,
+      },
+      (displayLabel) => {
+        for (const command of commands) {
+          if (command.displayLabel === displayLabel) {
+            commandState.set(command.identityKey, "failed");
+          }
+        }
+        flushCommandState();
+        showNotification(name, `${displayLabel} retry budget exhausted.`);
+      },
+    );
+    await waitForSpawnOutcome(managedChild, command.displayLabel);
+
+    if (command.config.portCheck) {
+      const timeout = command.config.portCheck.timeout ?? 60000;
+      const ready = await processManager.waitForPort(command.config.portCheck.url, timeout);
+      if (!ready) {
+        throw new Error(
+          `[${command.displayLabel}] Service did not become ready at ${command.config.portCheck.url} within ${timeout}ms.`,
+        );
+      }
+    }
+
+    ensuredCommandKeys.add(command.identityKey);
+    commandState.set(command.identityKey, "running");
+    flushCommandState();
+  };
+
+  const shutdown = async (reason = "explicit-stop"): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    runtimeState.setStatus("shutting-down", undefined, reason);
+    runtimeState.setCommands(
+      commands.map((command) => ({
+        identityKey: command.identityKey,
+        displayLabel: command.displayLabel,
+        state: "stopped",
+      })),
+    );
+    await processManager.stopAll();
+    if (instanceServer) {
+      await instanceServer.close();
+      instanceServer = null;
+    }
+    singleInstance.release();
+    if (onClose) await onClose();
+    runtimeState.setStatus("stopped", undefined, reason);
+  };
+
+  process.on("SIGINT", () => {
+    void shutdown("signal-sigint");
+  });
+  process.on("SIGTERM", () => {
+    void shutdown("signal-sigterm");
+  });
+
+  process.on("unhandledRejection", (reason) => {
+    const err = reason instanceof Error ? reason : new Error(String(reason));
+    runtimeState.setStatus("failed", err.message);
+    if (onError) onError(err);
+    void shutdown("unhandled-rejection");
+  });
+
+  process.on("uncaughtException", (err) => {
+    runtimeState.setStatus("failed", err.message);
+    if (onError) onError(err);
+    void shutdown("uncaught-exception");
+  });
+
+  const anotherRunning = await singleInstance.isAnotherInstanceRunning();
+  if (anotherRunning) {
+  const response = await sendInstanceRequest(actualMutexName, {
+      type: "ensure-only",
+      commands: commands.map((command) => command.config),
+    }, 120000);
+    if (!response.ok) {
+      const err = new Error(response.error ?? "ensure-only failed");
+      if (onError) onError(err);
+    }
+    runtimeState.setStatus("stopped", undefined, "delegated-to-owner");
+    return;
+  }
+
+  const acquired = await singleInstance.acquire();
+  if (!acquired) {
+    runtimeState.setStatus("stopped", undefined, "lock-held");
+    return;
+  }
+
+  const handleIPCRequest = async (request: InstanceIPCRequest) => {
+    if (request.type === "stop-owner") {
+      void shutdown("ipc-stop");
+      return { ok: true };
+    }
+    if (request.type !== "ensure-only") {
+      return { ok: false, error: `Unknown request type: ${request.type}` };
+    }
+    const commandsRaw = request.commands;
+    if (!Array.isArray(commandsRaw)) {
+      return { ok: false, error: "Invalid payload: commands must be an array" };
+    }
+    const parsedCommands: RuntimeCommand[] = [];
+    for (let i = 0; i < commandsRaw.length; i++) {
+      try {
+        parsedCommands.push(parseIPCCommand(commandsRaw[i], i));
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        return { ok: false, error: errorMessage };
+      }
+    }
+    for (const command of parsedCommands) {
+      await ensureCommand(command);
+    }
+    return { ok: true };
+  };
+
+  runtimeState.setStatus("starting");
+  flushCommandState();
+  instanceServer = await startInstanceServer(actualMutexName, handleIPCRequest);
+  for (const command of commands) {
+    await ensureCommand(command);
+  }
+  runtimeState.setStatus("running");
+  if (onReady) onReady();
 }

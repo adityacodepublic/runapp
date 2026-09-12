@@ -1,5 +1,7 @@
 import type { PortCheck } from "../process-manager.js";
 
+export type LaunchMode = "window" | "service" | "detached";
+
 export interface RetryOptions {
   /** Max crashes allowed inside `windowMs` before retries stop (default: `10`). */
   maxCrashes?: number;

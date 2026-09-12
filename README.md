@@ -15,6 +15,11 @@ import { launchApp } from "runapp";
 
 await launchApp({
   name: "MyApp",
+  // mode is optional and inferred:
+  // browser.windows -> window
+  // commands-only   -> service
+  // detached must be explicit
+  mode: "window",
   browser: {
     preferBrowser: "chrome", // hard error if unsupported or not installed
     windows: ["http://localhost:3000"],
@@ -44,7 +49,8 @@ await launchApp({
 | Option      | Type    | Required | Description                                                                                               |
 | ----------- | ------- | -------- | --------------------------------------------------------------------------------------------------------- |
 | `name`      | string  | ✓        | Application name; scripts with the same `name` share one launcher instance                               |
-| `browser`   | object  | ✓        | Browser defaults and windows to open (`browser.windows` is required)                                     |
+| `mode`      | string  |          | `window` \/ `service` \/ `detached`; inferred to window/service when omitted                              |
+| `browser`   | object  |          | Browser defaults and windows; required only in `window` mode                                               |
 | `icon`      | string  |          | Path to icon file (`.png`, `.jpg`, `.jpeg`, `.svg`, `.ico`, `.webp`) used for shortcut/tray assets      |
 | `commands`  | array   |          | Background services to start; on duplicate launches, missing commands are ensured by the running instance |
 | `retry`     | object  |          | Global retry policy for crashed background services (`maxCrashes`, `windowMs`, `restartDelayMs`)         |
@@ -91,6 +97,40 @@ Lifecycle semantics:
 - Launch requests with the same `name` hand off to the first owner process.
 - The owner ensures missing `commands`, opens requested `browser.windows`, and keeps running.
 - The launcher exits only after all managed sessions/windows are closed.
+
+### Launch Modes
+
+- `window`: browser-owned runtime; auto-stop when all managed windows close
+- `service`: no browser required; services run until explicit `runapp stop`
+- `detached`: run-and-forget command launch; no owner lock or long-lived runtime
+
+Mode inference:
+
+- `browser.windows` present -> `window`
+- no windows + `commands` present -> `service`
+- `detached` is never inferred and must be explicit
+
+Validation:
+
+- `mode: "window"` requires `browser.windows.length > 0`
+- `mode: "service"` requires `commands.length > 0`
+- `mode: "detached"` requires commands and rejects `browser`
+
+## Runtime CLI
+
+Runapp also provides a control CLI:
+
+```bash
+runapp list [--json]
+runapp status <name|mutex> [--json]
+runapp stop <name|mutex>
+```
+
+Target resolution for `status`/`stop`:
+
+- exact `mutexName` match first
+- then exact `name` match
+- error if ambiguous or not found
 
 ### Command Options
 
