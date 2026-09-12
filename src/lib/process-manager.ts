@@ -48,7 +48,7 @@ interface ProcessConfigStructured extends ProcessConfigBase {
   command?: never;
 }
 
-/** Shorthand form: single string command (auto-split on whitespace). */
+/** Shorthand form: single string command (executed via system shell). */
 interface ProcessConfigCommand extends ProcessConfigBase {
   command: string;
   /** Explicit cmd/args are not used when command string is provided. */
@@ -229,28 +229,20 @@ export class ProcessManager {
   start(config: ProcessConfig): ChildProcess {
     const { displayLabel, logKey, path: cwd, env, portCheck } = config;
     const logPath = this.getLogPath(logKey);
-
-    // Resolve cmd + args from either form
-    let cmd: string;
-    let args: string[];
-
-    if (config.cmd !== undefined) {
-      cmd = config.cmd;
-      args = config.args;
-    } else {
-      const parts = config.command.trim().split(/\s+/);
-      cmd = parts[0];
-      args = parts.slice(1);
-    }
-
     this.clearLog(logKey);
 
-    const child = spawn(cmd, args, {
+    const opts = {
       cwd,
       windowsHide: true,
       detached: !isWindows,
+      shell: !config.cmd,
       env: env ? { ...process.env, ...env } : process.env,
-    });
+    };
+
+    const child =
+      config.cmd !== undefined
+        ? spawn(config.cmd, config.args, opts)
+        : spawn(config.command, opts);
 
     child.once("error", (err) => {
       console.error(`[${displayLabel}] spawn error:`, err);
