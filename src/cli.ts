@@ -4,7 +4,7 @@ import { maybeHandleControlCLI } from "./lib/launch/cli-control.js";
 async function main(): Promise<void> {
   const handled = await maybeHandleControlCLI(process.argv);
   if (!handled) {
-    console.log("Usage: runapp <list|status|stop> ...");
+    console.log("Usage: runapp <dashboard|list|status|stop> ...");
     process.exit(1);
   }
 }

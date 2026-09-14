@@ -1,3 +1,7 @@
+import path from "node:path";
+import fs from "node:fs";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { sendInstanceRequest } from "../instance-ipc.js";
 import {
   listRuntimeStateFiles,
@@ -44,8 +48,41 @@ function resolveTarget(target: string, entries: RuntimeStateSummary[]): RuntimeS
 
 export async function maybeHandleControlCLI(argv: string[]): Promise<boolean> {
   const command = argv[2];
-  if (command !== "list" && command !== "status" && command !== "stop") {
+  if (command !== "dashboard" && command !== "list" && command !== "status" && command !== "stop") {
     return false;
+  }
+
+  if (command === "dashboard") {
+    const isHeadless = argv.includes("--headless");
+    const filename = isHeadless ? "server.mjs" : "launcher.mjs";
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+
+    const candidates = [
+      path.resolve(currentDir, "../dashboard", filename),
+      path.resolve(currentDir, "../../dashboard", filename),
+      path.resolve(currentDir, "../../../dashboard", filename),
+      path.resolve(process.cwd(), "dashboard", filename),
+    ];
+
+    const targetScript = candidates.find((p) => fs.existsSync(p));
+    if (!targetScript) {
+      throw new Error(`Could not locate dashboard script '${filename}'.`);
+    }
+
+    const extraArgs = argv.slice(3).filter((arg) => arg !== "--headless");
+    const child = spawn(process.execPath, [targetScript, ...extraArgs], {
+      stdio: "inherit",
+      env: process.env,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("exit", (code) => {
+        if (code === 0 || code === null) resolve();
+        else reject(new Error(`Dashboard exited with code ${code}`));
+      });
+    });
+    return true;
   }
 
   if (command === "list") {

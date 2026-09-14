@@ -117,9 +117,22 @@ Validation:
 
 ## Runtime CLI
 
-Runapp also provides a control CLI:
+Runapp provides a command-line interface for managing instances and launching the visual management dashboard:
 
 ```bash
+# Launch the management GUI window
+runapp dashboard
+
+# Create desktop shortcut & register Dashboard in Windows Start Menu
+runapp dashboard --register-app
+
+# Create standalone desktop shortcut only
+runapp dashboard --create-app
+
+# Run dashboard web server without spawning a window
+runapp dashboard --headless
+
+# Process inspection & lifecycle control
 runapp list [--json]
 runapp status <name|mutex> [--json]
 runapp stop <name|mutex>

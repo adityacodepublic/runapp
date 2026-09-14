@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RUNAPP // DASHBOARD</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Doto:wght@400;600;800&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="app.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23080808'/><circle cx='16' cy='16' r='6' fill='%23D71921'/></svg>">
+</head>
+<body>
+  <div id="app">
+    <!-- Technical Top Bar / Header -->
+    <header class="header">
+      <div class="header-left">
+        <div class="logo">
+          <span class="logo-mark">
+            <span class="dot red"></span>
+            <span class="dot"></span>
+            <span class="dot"></span>
+          </span>
+          <span class="logo-title">RUNAPP</span>
+        </div>
+        
+        <div class="heartbeat" title="Live state connection status">
+          <span class="pulse-dot"></span>
+          <span class="pulse-text" id="connection-status">[ONLINE]</span>
+        </div>
+      </div>
+
+      <!-- Segmented Navigation Switcher -->
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="apps" role="tab" aria-selected="true">
+          <span>ACTIVE INSTANCES</span>
+          <span class="tab-count" id="active-apps-count">0</span>
+        </button>
+        <button class="nav-tab" data-tab="configured" role="tab" aria-selected="false">
+          <span>CONFIGURED APPS</span>
+          <span class="tab-count" id="configured-apps-count">0</span>
+        </button>
+      </nav>
+
+      <div class="header-right">
+        <button type="button" id="btn-theme-toggle" class="btn btn-ghost btn-sm theme-toggle-btn" title="Toggle Light/Dark theme">
+          <span id="theme-toggle-icon">☀</span> <span id="theme-toggle-text">LIGHT</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Viewport -->
+    <main class="main-content">
+      <!-- Tab 1: Running Apps View -->
+      <section id="tab-apps" class="tab-content active" role="tabpanel">
+        <!-- Compact Telemetry Strip -->
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-meta">
+              <span class="stat-label">RUNNING APPS</span>
+              <span class="stat-indicator active"></span>
+            </div>
+            <div class="stat-value" id="stat-active-apps">0</div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-meta">
+              <span class="stat-label">SERVICES PIPELINE</span>
+              <span class="stat-indicator"></span>
+            </div>
+            <div class="stat-value" id="stat-total-commands">0</div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-meta">
+              <span class="stat-label">BROWSER SESSIONS</span>
+              <span class="stat-indicator"></span>
+            </div>
+            <div class="stat-value" id="stat-total-windows">0</div>
+          </div>
+        </div>
+
+        <!-- Search Toolbar -->
+        <div class="toolbar">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="app-search" placeholder="FILTER RUNNING APPS BY NAME, PID, OR PORT..." spellcheck="false" autocomplete="off">
+          </div>
+        </div>
+
+        <!-- Apps List -->
+        <div id="apps-container" class="apps-list">
+          <div class="loading-state">
+            <div class="spinner-segmented">
+              <span></span><span></span><span></span><span></span>
+            </div>
+            <span class="loading-label">SCANNING RUNTIME INSTANCES...</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Configured Applications & Launcher Builder -->
+      <section id="tab-configured" class="tab-content" role="tabpanel">
+        <!-- View 1: Configured Apps Library -->
+        <div id="configured-apps-view" class="configured-view">
+          <div class="configured-header">
+            <div class="configured-header-info">
+              <h2 class="panel-title">Configured Applications</h2>
+            </div>
+            <div class="configured-header-actions">
+              <div class="search-box configured-search-box">
+                <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="text" id="configured-search" placeholder="FILTER CONFIGURED APPS..." spellcheck="false" autocomplete="off">
+              </div>
+              <button type="button" id="btn-new-app" class="btn btn-primary">
+                <span class="btn-symbol">+</span> NEW APP
+              </button>
+            </div>
+          </div>
+
+          <!-- Apps Grid Container -->
+          <div id="configured-apps-grid" class="configured-grid">
+            <div class="loading-state">
+              <div class="spinner-segmented">
+                <span></span><span></span><span></span><span></span>
+              </div>
+              <p class="loading-text">[INDEXING CONFIGURED APPS...]</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- View 2: Config Builder (Opens on "+ NEW APP" or "EDIT") -->
+        <div id="builder-view" class="builder-view" style="display: none;">
+          <!-- Sticky Header with Navigation, Title, and Action Buttons -->
+          <div class="builder-sticky-header">
+            <div class="sticky-header-left">
+              <button type="button" id="btn-back-to-apps" class="btn btn-ghost btn-sm">
+                ← BACK TO CONFIGURED APPS
+              </button>
+              <div class="sticky-title-group">
+                <h2 class="sticky-builder-title" id="builder-title">New Application Launcher</h2>
+                <span id="builder-mode-tag" class="sticky-mode-tag">[NEW]</span>
+              </div>
+            </div>
+            <div class="sticky-header-actions">
+              <button type="button" id="btn-create-shortcut" class="btn btn-secondary btn-sm" title="Create desktop app shortcut">
+                [CREATE SHORTCUT]
+              </button>
+              <button type="button" id="btn-register-app" class="btn btn-secondary btn-sm" title="Register application in Windows Start Menu">
+                [REGISTER APP]
+              </button>
+              <button type="button" id="btn-launch-now" class="btn btn-secondary btn-sm" title="Test launch application immediately">
+                [▶ LAUNCH APP]
+              </button>
+            </div>
+          </div>
+
+          <div class="builder-content-container">
+            <div class="generator-form-panel card">
+              <form id="generator-form" class="form-body">
+                <!-- Section 1: Combined Project & Application Identity -->
+                <div class="form-section">
+                  <div class="section-title-wrap">
+                    <span class="section-indicator"></span>
+                    <span class="section-title">01 PROJECT & IDENTITY</span>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="gen-project-path">TARGET PROJECT FOLDER</label>
+                    <div class="form-row-picker">
+                      <input type="text" id="gen-project-path" placeholder="e.g. D:\Adu\col\js\project\twitcon" spellcheck="false">
+                      <button type="button" id="btn-browse-folder" class="btn btn-secondary btn-sm" title="Open native folder dialog">
+                        [BROWSE...]
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="gen-name">APP NAME *</label>
+                      <input type="text" id="gen-name" placeholder="e.g. Twitcon" required spellcheck="false">
+                    </div>
+                    <div class="form-group">
+                      <label for="gen-mode">LAUNCH MODE</label>
+                      <select id="gen-mode">
+                        <option value="window" selected>WINDOW (Browser window manages lifecycle)</option>
+                        <option value="service">SERVICE (Long-running headless services)</option>
+                        <option value="detached">DETACHED (Fire & forget background execution)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="gen-icon">APP ICON PATH (PNG, SVG, ICO)</label>
+                    <div class="form-row-picker">
+                      <input type="text" id="gen-icon" placeholder="e.g. D:\Projects\app\public\icon.svg" spellcheck="false">
+                      <button type="button" id="btn-browse-icon" class="btn btn-secondary btn-sm" title="Select icon file">
+                        [BROWSE...]
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Section 2: Browser Windows -->
+                <div id="section-browser" class="form-section">
+                  <div class="dynamic-list-header">
+                    <div class="section-title-wrap">
+                      <span class="section-indicator"></span>
+                      <span class="section-title">02 BROWSER & WINDOW SESSIONS</span>
+                    </div>
+                    <button type="button" id="btn-add-window" class="btn btn-secondary btn-sm">
+                      <span class="btn-symbol">+</span> ADD WINDOW
+                    </button>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="gen-prefer-browser">PREFERRED BROWSER ENGINE</label>
+                    <select id="gen-prefer-browser">
+                      <option value="">AUTO-DETECT SYSTEM DEFAULT</option>
+                      <option value="helium">HELIUM</option>
+                      <option value="chrome">GOOGLE CHROME</option>
+                      <option value="edge">MICROSOFT EDGE</option>
+                      <option value="brave">BRAVE</option>
+                      <option value="vivaldi">VIVALDI</option>
+                      <option value="opera">OPERA</option>
+                      <option value="chromium">CHROMIUM</option>
+                      <option value="arc">ARC</option>
+                    </select>
+                  </div>
+
+                  <div id="windows-inputs" class="dynamic-inputs-container">
+                    <!-- Generated dynamically -->
+                  </div>
+                </div>
+
+                <!-- Section 3: Commands (Background Services) -->
+                <div class="form-section">
+                  <div class="dynamic-list-header">
+                    <div class="section-title-wrap">
+                      <span class="section-indicator"></span>
+                      <span class="section-title">03 BACKGROUND SERVICES & COMMANDS</span>
+                    </div>
+                    <button type="button" id="btn-add-command" class="btn btn-secondary btn-sm">
+                      <span class="btn-symbol">+</span> ADD COMMAND
+                    </button>
+                  </div>
+                  <div id="commands-inputs" class="dynamic-inputs-container">
+                    <!-- Generated dynamically -->
+                  </div>
+                </div>
+
+                <!-- Section 4: Advanced Crash Retry Policy -->
+                <details class="form-section advanced-details">
+                  <summary>
+                    <span class="summary-label">// 04 CRASH RETRY POLICY</span>
+                    <span class="summary-icon">▼</span>
+                  </summary>
+                  <div class="form-row three-col" style="margin-top: 0.6rem;">
+                    <div class="form-group">
+                      <label for="gen-max-crashes">MAX CRASHES</label>
+                      <input type="number" id="gen-max-crashes" value="10" min="1">
+                    </div>
+                    <div class="form-group">
+                      <label for="gen-window-ms">WINDOW (MS)</label>
+                      <input type="number" id="gen-window-ms" value="60000" step="1000">
+                    </div>
+                    <div class="form-group">
+                      <label for="gen-delay-ms">RESTART DELAY (MS)</label>
+                      <input type="number" id="gen-delay-ms" value="1000" step="500">
+                    </div>
+                  </div>
+                </details>
+              </form>
+
+              <!-- Executable Launcher Recipe Accordion -->
+              <details class="recipe-accordion" style="margin-top: 1.5rem;">
+                <summary class="recipe-accordion-summary">
+                  <span class="recipe-summary-left">
+                    <span class="summary-bracket">//</span>
+                    <span>EXECUTABLE LAUNCHER RECIPE</span>
+                  </span>
+                  <div class="recipe-summary-actions">
+                    <button type="button" id="btn-copy-script" class="btn btn-ghost btn-sm" title="Copy recipe code" onclick="event.stopPropagation()">
+                      [COPY]
+                    </button>
+                    <span class="recipe-chevron">▼</span>
+                  </div>
+                </summary>
+                <div class="recipe-accordion-content">
+                  <pre class="code-preview"><code id="code-output">// Configure your application above...</code></pre>
+                </div>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Technical Minimal Toast Notification -->
+    <div id="toast-container" class="toast-container"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -18,9 +18,14 @@
       "types": "./dist/lib/browser-detector.d.ts"
     }
   },
+  "files": [
+    "dist",
+    "dashboard"
+  ],
   "scripts": {
     "build": "tsup",
-    "dev": "tsup --watch"
+                                        "dev": "tsup --watch",
+    "dashboard": "node dashboard/launcher.mjs"
   },
   "dependencies": {
     "png-to-ico": "^3.0.1",
