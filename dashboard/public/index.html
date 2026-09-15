@@ -149,14 +149,8 @@
               </div>
             </div>
             <div class="sticky-header-actions">
-              <button type="button" id="btn-create-shortcut" class="btn btn-secondary btn-sm" title="Create desktop app shortcut">
-                [CREATE SHORTCUT]
-              </button>
-              <button type="button" id="btn-register-app" class="btn btn-secondary btn-sm" title="Register application in OS application catalog (Start Menu, Spotlight, App Menu)">
-                [REGISTER APP]
-              </button>
-              <button type="button" id="btn-unregister-app" class="btn btn-secondary btn-sm" title="Unregister application from OS application catalog" style="display: none;">
-                [UNREGISTER APP]
+              <button type="button" id="btn-save-app-action" class="btn btn-primary btn-sm" title="Save application launcher with desktop & system options">
+                [CREATE APP]
               </button>
               <button type="button" id="btn-launch-now" class="btn btn-secondary btn-sm" title="Test launch application immediately">
                 [▶ LAUNCH APP]
@@ -304,6 +298,67 @@
         </div>
       </section>
     </main>
+
+    <!-- Setup / Install App Modal -->
+    <div id="setup-app-modal" class="modal-overlay" style="display: none;">
+      <div class="modal-container" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <span class="modal-title" id="setup-modal-title">Create Application Launcher</span>
+            <span class="modal-subtitle" id="setup-modal-subtitle">Configure desktop shortcut & system search options</span>
+          </div>
+          <button type="button" class="modal-close-btn" id="btn-close-setup-modal" title="Close">×</button>
+        </div>
+
+        <div class="modal-body">
+          <label class="modal-option-card" for="setup-opt-desktop">
+            <input type="checkbox" id="setup-opt-desktop" class="modal-checkbox" checked>
+            <div class="modal-option-text">
+              <span class="modal-option-label">Create Desktop Shortcut</span>
+              <span class="modal-option-desc">Places a clickable native launcher shortcut directly on your OS Desktop screen.</span>
+            </div>
+          </label>
+
+          <label class="modal-option-card" for="setup-opt-register">
+            <input type="checkbox" id="setup-opt-register" class="modal-checkbox" checked>
+            <div class="modal-option-text">
+              <span class="modal-option-label">Register in System Search</span>
+              <span class="modal-option-desc">Registers application into native OS search catalog (Windows Start Menu, macOS Spotlight, Linux App Menus).</span>
+            </div>
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-setup-modal" class="btn btn-ghost btn-sm">[CANCEL]</button>
+          <button type="button" id="btn-confirm-setup-modal" class="btn btn-primary btn-sm">[CONFIRM & SAVE]</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Delete App Confirmation Modal -->
+    <div id="delete-app-modal" class="modal-overlay" style="display: none;">
+      <div class="modal-container" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <span class="modal-title">Delete Application</span>
+            <span class="modal-subtitle">Choose how to handle <code id="delete-modal-app-name">App</code></span>
+          </div>
+          <button type="button" class="modal-close-btn" id="btn-close-delete-modal" title="Close">×</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="modal-desc-box">
+            You can either unregister the application from your OS search catalog while keeping the launcher script in your dashboard, or delete the launcher script and shortcuts completely.
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-cancel-delete-modal" class="btn btn-ghost btn-sm">[CANCEL]</button>
+          <button type="button" id="btn-delete-unregister" class="btn btn-secondary btn-sm" title="Remove from Start Menu / Spotlight and Desktop, keep launcher script">[UNREGISTER ONLY]</button>
+          <button type="button" id="btn-delete-fully" class="btn btn-danger btn-sm" title="Permanently delete launcher script and clean up all shortcuts">[DELETE FULLY]</button>
+        </div>
+      </div>
+    </div>
 
     <!-- Technical Minimal Toast Notification -->
     <div id="toast-container" class="toast-container"></div>

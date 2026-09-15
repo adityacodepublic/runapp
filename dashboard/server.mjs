@@ -104,6 +104,18 @@ function listNativeApps() {
   }
 }
 
+function getOSDesktopDir() {
+  const home = os.homedir();
+  if (process.platform === "win32") {
+    const oneDrive = path.join(home, "OneDrive", "Desktop");
+    if (fs.existsSync(oneDrive)) return oneDrive;
+    const std = path.join(home, "Desktop");
+    if (fs.existsSync(std)) return std;
+    return std;
+  }
+  return path.join(home, "Desktop");
+}
+
 
 async function pickFolderNative() {
   if (process.platform !== "win32") return "";
@@ -588,6 +600,32 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       try {
+        const shouldUnregister = urlObj.searchParams.get("unregister") !== "false";
+        if (shouldUnregister) {
+          try {
+            await execAsync(`node "${filePath}" --unregister-app`);
+          } catch {
+            // best effort unregister
+          }
+        }
+
+        // Clean up desktop shortcut if present
+        try {
+          const parsed = parseAppScript(filePath);
+          const appName = parsed?.name || id.replace(/\.js$/i, "");
+          const desktopDir = getOSDesktopDir();
+          if (desktopDir && fs.existsSync(desktopDir)) {
+            for (const ext of [".lnk", ".app", ".desktop"]) {
+              const sc = path.join(desktopDir, `${appName}${ext}`);
+              if (fs.existsSync(sc)) {
+                fs.rmSync(sc, { recursive: true, force: true });
+              }
+            }
+          }
+        } catch {
+          // best effort desktop shortcut cleanup
+        }
+
         fs.unlinkSync(filePath);
         sendJson(res, 200, { ok: true, message: `Application '${id}' deleted successfully` });
       } catch (err) {
@@ -816,6 +854,13 @@ const server = http.createServer(async (req, res) => {
       if (registerApp) {
         try {
           const { stdout } = await execAsync(`node "${targetFile}" --register-app`);
+          registerOutput = stdout.trim();
+        } catch (err) {
+          registerOutput = `Error: ${err.message}`;
+        }
+      } else if (body.unregisterApp) {
+        try {
+          const { stdout } = await execAsync(`node "${targetFile}" --unregister-app`);
           registerOutput = stdout.trim();
         } catch (err) {
           registerOutput = `Error: ${err.message}`;

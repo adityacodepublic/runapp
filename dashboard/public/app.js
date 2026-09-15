@@ -75,14 +75,33 @@ const btnAddWindow = document.getElementById("btn-add-window");
 const btnAddCommand = document.getElementById("btn-add-command");
 const codeOutput = document.getElementById("code-output");
 const btnCopyScript = document.getElementById("btn-copy-script");
-const btnCreateShortcut = document.getElementById("btn-create-shortcut");
-const btnRegisterApp = document.getElementById("btn-register-app");
-const btnUnregisterApp = document.getElementById("btn-unregister-app");
+const btnSaveAppAction = document.getElementById("btn-save-app-action");
 const btnLaunchNow = document.getElementById("btn-launch-now");
 const sectionBrowser = document.getElementById("section-browser");
 const genMaxCrashes = document.getElementById("gen-max-crashes");
 const genWindowMs = document.getElementById("gen-window-ms");
 const genDelayMs = document.getElementById("gen-delay-ms");
+
+// Setup Modal Elements
+const setupAppModal = document.getElementById("setup-app-modal");
+const setupModalTitle = document.getElementById("setup-modal-title");
+const setupModalSubtitle = document.getElementById("setup-modal-subtitle");
+const setupOptDesktop = document.getElementById("setup-opt-desktop");
+const setupOptRegister = document.getElementById("setup-opt-register");
+const btnCloseSetupModal = document.getElementById("btn-close-setup-modal");
+const btnCancelSetupModal = document.getElementById("btn-cancel-setup-modal");
+const btnConfirmSetupModal = document.getElementById("btn-confirm-setup-modal");
+
+// Delete Modal Elements
+const deleteAppModal = document.getElementById("delete-app-modal");
+const deleteModalAppName = document.getElementById("delete-modal-app-name");
+const btnCloseDeleteModal = document.getElementById("btn-close-delete-modal");
+const btnCancelDeleteModal = document.getElementById("btn-cancel-delete-modal");
+const btnDeleteUnregister = document.getElementById("btn-delete-unregister");
+const btnDeleteFully = document.getElementById("btn-delete-fully");
+
+let currentSetupContext = null;
+let currentDeleteTarget = null;
 
 
 // ---------------------------------------------------------------------------
@@ -658,7 +677,7 @@ function renderConfiguredApps() {
               </div>
             </div>
           </div>
-          <button class="btn btn-danger btn-sm" onclick="deleteNativeApp('${escapeJs(app.id)}', '${escapeJs(app.name)}')" title="Delete">
+          <button class="btn btn-danger btn-sm" onclick="promptDeleteNativeApp('${escapeJs(app.id)}', '${escapeJs(app.name)}', '${escapeJs(app.filePath)}')" title="Delete application">
             [🗑]
           </button>
         </div>
@@ -677,14 +696,8 @@ function renderConfiguredApps() {
           <button class="btn btn-secondary btn-sm" onclick="launchNativeApp('${escapeJs(app.filePath)}')" title="Launch application directly">
             [▶ LAUNCH]
           </button>
-          <button class="btn btn-secondary btn-sm" onclick="createAppShortcut('${escapeJs(app.filePath)}')" title="Create desktop app shortcut">
-            [CREATE SHORTCUT]
-          </button>
-          <button class="btn btn-secondary btn-sm" onclick="registerAppCatalog('${escapeJs(app.filePath)}')" title="Register in OS application catalog (Start Menu, Spotlight, App Menu)">
-            [REGISTER APP]
-          </button>
-          <button class="btn btn-secondary btn-sm" onclick="unregisterAppCatalog('${escapeJs(app.filePath)}')" title="Unregister from OS application catalog">
-            [UNREGISTER]
+          <button class="btn btn-secondary btn-sm" onclick="promptSetupFromCard('${escapeJs(app.filePath)}', '${escapeJs(app.name)}')" title="Configure desktop shortcut & system search integration">
+            [SETUP APP]
           </button>
         </div>
       </div>
@@ -716,16 +729,9 @@ window.openBuilder = function(appToEdit = null) {
     editingAppId = appToEdit.id;
     if (builderModeTag) builderModeTag.textContent = "[EDIT]";
     if (builderTitle) builderTitle.textContent = `Edit '${appToEdit.name}'`;
-    if (btnCreateShortcut) {
-      btnCreateShortcut.textContent = "[↻ UPDATE SHORTCUT]";
-      btnCreateShortcut.title = "Update desktop app shortcut";
-    }
-    if (btnRegisterApp) {
-      btnRegisterApp.textContent = "[↻ RE-REGISTER APP]";
-      btnRegisterApp.title = "Update OS application catalog registration";
-    }
-    if (btnUnregisterApp) {
-      btnUnregisterApp.style.display = "inline-flex";
+    if (btnSaveAppAction) {
+      btnSaveAppAction.textContent = "[UPDATE APP]";
+      btnSaveAppAction.title = "Update application launcher with desktop & system options";
     }
 
     generatorState.name = appToEdit.name || "";
@@ -762,16 +768,9 @@ window.openBuilder = function(appToEdit = null) {
     editingAppId = null;
     if (builderModeTag) builderModeTag.textContent = "[NEW]";
     if (builderTitle) builderTitle.textContent = "New Application Launcher";
-    if (btnCreateShortcut) {
-      btnCreateShortcut.textContent = "[CREATE SHORTCUT]";
-      btnCreateShortcut.title = "Create desktop app shortcut";
-    }
-    if (btnRegisterApp) {
-      btnRegisterApp.textContent = "[REGISTER APP]";
-      btnRegisterApp.title = "Register in OS application catalog (Start Menu, Spotlight, App Menu)";
-    }
-    if (btnUnregisterApp) {
-      btnUnregisterApp.style.display = "none";
+    if (btnSaveAppAction) {
+      btnSaveAppAction.textContent = "[CREATE APP]";
+      btnSaveAppAction.title = "Save and install application launcher with desktop & system options";
     }
 
     generatorState.projectPath = "";
@@ -822,23 +821,50 @@ window.editApp = function(appId) {
   openBuilder(app);
 };
 
-window.deleteNativeApp = async function(appId, appName) {
-  if (!confirm(`Are you sure you want to delete launcher configuration '${appName}'?`)) {
-    return;
-  }
+window.promptDeleteNativeApp = function(appId, appName, scriptPath) {
+  currentDeleteTarget = { appId, appName, scriptPath };
+  if (deleteModalAppName) deleteModalAppName.textContent = appName;
+  if (deleteAppModal) deleteAppModal.style.display = "flex";
+};
 
-  try {
-    const res = await fetch(`/api/native-apps/${encodeURIComponent(appId)}`, {
-      method: "DELETE",
-    });
-    const result = await res.json();
-    if (!res.ok) throw new Error(result.error || "Delete failed");
+window.closeDeleteModal = function() {
+  if (deleteAppModal) deleteAppModal.style.display = "none";
+  currentDeleteTarget = null;
+};
 
-    showToast(`Configuration '${appName}' deleted`, "success");
-    fetchConfiguredApps();
-  } catch (err) {
-    showToast(`Delete failed: ${err.message}`, "error");
+window.promptSetupFromCard = function(scriptPath, appName) {
+  openSetupModal({
+    source: "card",
+    scriptPath,
+    name: appName,
+    isEdit: true,
+  });
+};
+
+window.openSetupModal = function(ctx) {
+  currentSetupContext = ctx;
+  if (setupModalTitle) {
+    setupModalTitle.textContent = ctx.source === "card"
+      ? "Setup Application"
+      : (ctx.isEdit ? "Update Application Launcher" : "Create Application Launcher");
   }
+  if (setupModalSubtitle) {
+    setupModalSubtitle.innerHTML = `Configure desktop shortcut & system search for <code>${escapeHtml(ctx.name || "App")}</code>`;
+  }
+  if (setupOptDesktop) setupOptDesktop.checked = true;
+  if (setupOptRegister) setupOptRegister.checked = true;
+  if (btnConfirmSetupModal) {
+    btnConfirmSetupModal.textContent = ctx.source === "card"
+      ? "[CONFIRM & APPLY]"
+      : (ctx.isEdit ? "[CONFIRM & UPDATE]" : "[CONFIRM & CREATE]");
+    btnConfirmSetupModal.disabled = false;
+  }
+  if (setupAppModal) setupAppModal.style.display = "flex";
+};
+
+window.closeSetupModal = function() {
+  if (setupAppModal) setupAppModal.style.display = "none";
+  currentSetupContext = null;
 };
 
 window.launchNativeApp = async function(scriptPath) {
@@ -1302,88 +1328,192 @@ btnCopyScript?.addEventListener("click", async (e) => {
   }
 });
 
-btnCreateShortcut?.addEventListener("click", async () => {
+btnSaveAppAction?.addEventListener("click", async () => {
   clearTimeout(autoSaveTimer);
-  const saved = await saveCurrentScriptNative(false);
-  if (!saved && !lastSavedScriptPath) {
+  if (!generatorState.name.trim() || (generatorState.commands.length === 0 && generatorState.windows.length === 0)) {
     showToast("Please enter an APP NAME and configure at least one service or window", "error");
     return;
   }
+  openSetupModal({
+    source: "builder",
+    name: generatorState.name.trim(),
+    isEdit: Boolean(editingAppId),
+  });
+});
+
+// Setup Modal event handlers
+btnCloseSetupModal?.addEventListener("click", () => closeSetupModal());
+btnCancelSetupModal?.addEventListener("click", () => closeSetupModal());
+
+btnConfirmSetupModal?.addEventListener("click", async () => {
+  if (!currentSetupContext) return;
+
+  const wantDesktop = Boolean(setupOptDesktop?.checked);
+  const wantRegister = Boolean(setupOptRegister?.checked);
 
   try {
-    btnCreateShortcut.disabled = true;
-    btnCreateShortcut.textContent = "[CREATING...]";
+    btnConfirmSetupModal.disabled = true;
+    btnConfirmSetupModal.textContent = "[PROCESSING...]";
 
-    const res = await fetch("/api/actions/create-shortcut", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scriptPath: lastSavedScriptPath }),
-    });
-    const result = await res.json();
-    if (!res.ok) throw new Error(result.error || "Shortcut creation failed");
+    if (currentSetupContext.source === "builder") {
+      const saved = await saveCurrentScriptNative(false);
+      if (!saved && !lastSavedScriptPath) {
+        throw new Error("Failed to save application script");
+      }
+      const targetScript = lastSavedScriptPath;
 
-    showToast("App shortcut created successfully!", "success");
+      if (wantDesktop) {
+        await fetch("/api/actions/create-shortcut", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scriptPath: targetScript }),
+        });
+      }
+
+      if (wantRegister) {
+        await fetch("/api/actions/register-app", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scriptPath: targetScript }),
+        });
+      } else if (currentSetupContext.isEdit) {
+        await fetch("/api/actions/unregister-app", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scriptPath: targetScript }),
+        });
+      }
+
+      let msg = "Application saved successfully!";
+      if (wantDesktop && wantRegister) {
+        msg = "Application saved with Desktop shortcut & System search registration!";
+      } else if (wantDesktop) {
+        msg = "Application saved with Desktop shortcut!";
+      } else if (wantRegister) {
+        msg = "Application saved and registered in System search!";
+      }
+
+      showToast(msg, "success");
+      closeSetupModal();
+      fetchConfiguredApps();
+    } else if (currentSetupContext.source === "card") {
+      const targetScript = currentSetupContext.scriptPath;
+
+      if (wantDesktop) {
+        await fetch("/api/actions/create-shortcut", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scriptPath: targetScript }),
+        });
+      }
+
+      if (wantRegister) {
+        await fetch("/api/actions/register-app", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scriptPath: targetScript }),
+        });
+      } else {
+        await fetch("/api/actions/unregister-app", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scriptPath: targetScript }),
+        });
+      }
+
+      let msg = "Application options updated!";
+      if (wantDesktop && wantRegister) {
+        msg = "Desktop shortcut & System search registration updated!";
+      } else if (wantDesktop) {
+        msg = "Desktop shortcut updated!";
+      } else if (wantRegister) {
+        msg = "Registered in System search!";
+      } else {
+        msg = "Unregistered from System search!";
+      }
+
+      showToast(msg, "success");
+      closeSetupModal();
+      fetchConfiguredApps();
+    }
   } catch (err) {
-    showToast(`Shortcut error: ${err.message}`, "error");
+    showToast(`Setup failed: ${err.message}`, "error");
   } finally {
-    btnCreateShortcut.disabled = false;
-    btnCreateShortcut.textContent = editingAppId ? "[↻ UPDATE SHORTCUT]" : "[CREATE SHORTCUT]";
+    if (btnConfirmSetupModal) {
+      btnConfirmSetupModal.disabled = false;
+      btnConfirmSetupModal.textContent = currentSetupContext?.source === "card"
+        ? "[CONFIRM & APPLY]"
+        : (currentSetupContext?.isEdit ? "[CONFIRM & UPDATE]" : "[CONFIRM & CREATE]");
+    }
   }
 });
 
-btnRegisterApp?.addEventListener("click", async () => {
-  clearTimeout(autoSaveTimer);
-  const saved = await saveCurrentScriptNative(false);
-  if (!saved && !lastSavedScriptPath) {
-    showToast("Please enter an APP NAME and configure at least one service or window", "error");
-    return;
-  }
+// Delete Modal event handlers
+btnCloseDeleteModal?.addEventListener("click", () => closeDeleteModal());
+btnCancelDeleteModal?.addEventListener("click", () => closeDeleteModal());
+
+btnDeleteUnregister?.addEventListener("click", async () => {
+  if (!currentDeleteTarget) return;
+  const { appName, scriptPath } = currentDeleteTarget;
 
   try {
-    btnRegisterApp.disabled = true;
-    btnRegisterApp.textContent = "[REGISTERING...]";
-
-    const res = await fetch("/api/actions/register-app", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scriptPath: lastSavedScriptPath }),
-    });
-    const result = await res.json();
-    if (!res.ok) throw new Error(result.error || "Registration failed");
-
-    showToast("App registered in OS application catalog!", "success");
-  } catch (err) {
-    showToast(`Registration error: ${err.message}`, "error");
-  } finally {
-    btnRegisterApp.disabled = false;
-    btnRegisterApp.textContent = editingAppId ? "[↻ RE-REGISTER APP]" : "[REGISTER APP]";
-  }
-});
-
-btnUnregisterApp?.addEventListener("click", async () => {
-  if (!lastSavedScriptPath) {
-    showToast("No saved app script to unregister", "error");
-    return;
-  }
-
-  try {
-    btnUnregisterApp.disabled = true;
-    btnUnregisterApp.textContent = "[UNREGISTERING...]";
+    btnDeleteUnregister.disabled = true;
+    btnDeleteUnregister.textContent = "[UNREGISTERING...]";
 
     const res = await fetch("/api/actions/unregister-app", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scriptPath: lastSavedScriptPath }),
+      body: JSON.stringify({ scriptPath }),
     });
     const result = await res.json();
-    if (!res.ok) throw new Error(result.error || "Unregistration failed");
+    if (!res.ok) throw new Error(result.error || "Unregister failed");
 
-    showToast("App unregistered from OS application catalog!", "success");
+    showToast(`Application '${appName}' unregistered from OS catalog`, "success");
+    closeDeleteModal();
   } catch (err) {
-    showToast(`Unregistration error: ${err.message}`, "error");
+    showToast(`Unregister failed: ${err.message}`, "error");
   } finally {
-    btnUnregisterApp.disabled = false;
-    btnUnregisterApp.textContent = "[UNREGISTER APP]";
+    btnDeleteUnregister.disabled = false;
+    btnDeleteUnregister.textContent = "[UNREGISTER ONLY]";
+  }
+});
+
+btnDeleteFully?.addEventListener("click", async () => {
+  if (!currentDeleteTarget) return;
+  const { appId, appName } = currentDeleteTarget;
+
+  try {
+    btnDeleteFully.disabled = true;
+    btnDeleteFully.textContent = "[DELETING...]";
+
+    const res = await fetch(`/api/native-apps/${encodeURIComponent(appId)}?unregister=true`, {
+      method: "DELETE",
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.error || "Delete failed");
+
+    showToast(`Application '${appName}' deleted fully`, "success");
+    closeDeleteModal();
+    fetchConfiguredApps();
+  } catch (err) {
+    showToast(`Delete failed: ${err.message}`, "error");
+  } finally {
+    btnDeleteFully.disabled = false;
+    btnDeleteFully.textContent = "[DELETE FULLY]";
+  }
+});
+
+// Close modals on backdrop click or Escape key
+setupAppModal?.addEventListener("click", (e) => {
+  if (e.target === setupAppModal) closeSetupModal();
+});
+deleteAppModal?.addEventListener("click", (e) => {
+  if (e.target === deleteAppModal) closeDeleteModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeSetupModal();
+    closeDeleteModal();
   }
 });
 
