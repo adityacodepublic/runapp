@@ -852,7 +852,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 13. Action: Register app in Start Menu: POST /api/actions/register-app
+    // 13. Action: Register app in OS catalog: POST /api/actions/register-app
     if (req.method === "POST" && pathname === "/api/actions/register-app") {
       const body = await parseJsonBody(req);
       if (!body.scriptPath || !fs.existsSync(body.scriptPath)) {
@@ -862,9 +862,26 @@ const server = http.createServer(async (req, res) => {
 
       try {
         const { stdout } = await execAsync(`node "${body.scriptPath}" --register-app`);
-        sendJson(res, 200, { ok: true, output: stdout.trim() || "Registered app in Start Menu" });
+        sendJson(res, 200, { ok: true, output: stdout.trim() || "Registered app in OS application catalog" });
       } catch (err) {
         sendJson(res, 500, { error: `Failed to register app: ${err.message}` });
+      }
+      return;
+    }
+
+    // 14. Action: Unregister app from OS catalog: POST /api/actions/unregister-app
+    if (req.method === "POST" && pathname === "/api/actions/unregister-app") {
+      const body = await parseJsonBody(req);
+      if (!body.scriptPath || !fs.existsSync(body.scriptPath)) {
+        sendJson(res, 400, { error: "Valid 'scriptPath' parameter is required" });
+        return;
+      }
+
+      try {
+        const { stdout } = await execAsync(`node "${body.scriptPath}" --unregister-app`);
+        sendJson(res, 200, { ok: true, output: stdout.trim() || "Unregistered app from OS application catalog" });
+      } catch (err) {
+        sendJson(res, 500, { error: `Failed to unregister app: ${err.message}` });
       }
       return;
     }

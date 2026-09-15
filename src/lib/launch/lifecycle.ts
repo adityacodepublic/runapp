@@ -38,61 +38,49 @@ export async function handleShortcutLifecycle({
     return true;
   }
 
-  if (argv.includes("--create-app")) {
-    try {
-      validateCreateAppName(name);
-      resolveBrowserExecutable({ executable, preferBrowser, logSelection: false });
-      const { createShortcut } = await import("../shortcut.js");
-      const scriptPath = path.resolve(argv[1]);
-      const created = await createShortcut({
-        name,
-        mutexName,
-        scriptPath,
-        icon,
-      });
-      console.log(`Shortcut created: ${created.visiblePath}`);
-      if (created.desktopCopied && created.desktopPath) {
-        console.log(`Desktop shortcut created: ${created.desktopPath}`);
-      }
-    } catch (error) {
-      reportAndExit(error);
-    }
-    return true;
-  }
+  const hasCreate = argv.includes("--create-app");
+  const hasRegister = argv.includes("--register-app");
+  const hasUnregister = argv.includes("--unregister-app");
 
-  if (argv.includes("--register-app")) {
+  if (hasCreate || hasRegister) {
     try {
       validateCreateAppName(name);
       resolveBrowserExecutable({ executable, preferBrowser, logSelection: false });
-      const { createShortcut, registerShortcut } =
-        await import("../shortcut.js");
+      const { createShortcut, registerShortcut } = await import("../shortcut.js");
       const scriptPath = path.resolve(argv[1]);
+
       const created = await createShortcut({
         name,
         mutexName,
         scriptPath,
         icon,
-        visibleCopyMode: "if-exists",
+        visibleCopyMode: hasCreate ? "always" : "if-exists",
+        desktopCopyMode: hasCreate ? "always" : "never",
       });
-      if (created.visibleCopied) {
+
+      if (hasCreate) {
+        console.log(`Shortcut created: ${created.visiblePath}`);
+        if (created.desktopCopied && created.desktopPath) {
+          console.log(`Desktop shortcut created: ${created.desktopPath}`);
+        }
+      } else if (created.visibleCopied) {
         console.log(`Shortcut refreshed: ${created.visiblePath}`);
       }
-      if (created.desktopCopied && created.desktopPath) {
-        console.log(`Desktop shortcut refreshed: ${created.desktopPath}`);
-      }
 
-      const registeredPath = await registerShortcut({
-        name,
-        shortcutPath: created.internalPath,
-      });
-      console.log(`App registered (per-user): ${registeredPath}`);
+      if (hasRegister) {
+        const registeredPath = await registerShortcut({
+          name,
+          shortcutPath: created.internalPath,
+        });
+        console.log(`App registered (per-user): ${registeredPath}`);
+      }
     } catch (error) {
       reportAndExit(error);
     }
     return true;
   }
 
-  if (argv.includes("--unregister-app")) {
+  if (hasUnregister) {
     try {
       validateCreateAppName(name);
       const { unregisterShortcut } = await import("../shortcut.js");

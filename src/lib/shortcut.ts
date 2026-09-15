@@ -47,6 +47,14 @@ export interface CreateShortcutOptions {
    * "if-exists" updates only when the visible copy already exists.
    */
   visibleCopyMode?: "always" | "if-exists";
+  /**
+   * Controls whether a copy is placed on the user's OS Desktop screen.
+   * "always" writes/overwrites the desktop copy (default for --create-app).
+   * "if-exists" updates only when the desktop shortcut already exists.
+   * "never" skips copying to the desktop (used for --register-app).
+   * Defaults to "always".
+   */
+  desktopCopyMode?: "always" | "if-exists" | "never";
 }
 
 export interface RegisterShortcutOptions {
@@ -91,6 +99,7 @@ export async function createShortcut(
     icon,
     runtime = process.execPath,
     visibleCopyMode = "always",
+    desktopCopyMode = "always",
   } = options;
 
   const scriptDir = path.dirname(scriptPath);
@@ -187,16 +196,23 @@ export async function createShortcut(
   let desktopCopied = false;
   const desktopDir = getOSDesktopDir();
   if (desktopDir && fs.existsSync(desktopDir)) {
-    desktopPath = path.join(desktopDir, path.basename(internalPath));
-    copyArtifact(internalPath, desktopPath);
-    if (process.platform === "linux" && !isWSL() && desktopPath.endsWith(".desktop")) {
-      try {
-        fs.chmodSync(desktopPath, 0o755);
-      } catch {
-        // best effort
+    const candidateDesktopPath = path.join(desktopDir, path.basename(internalPath));
+    const shouldCopyDesktop =
+      desktopCopyMode === "always" ||
+      (desktopCopyMode === "if-exists" && fs.existsSync(candidateDesktopPath));
+
+    if (shouldCopyDesktop) {
+      desktopPath = candidateDesktopPath;
+      copyArtifact(internalPath, desktopPath);
+      if (process.platform === "linux" && !isWSL() && desktopPath.endsWith(".desktop")) {
+        try {
+          fs.chmodSync(desktopPath, 0o755);
+        } catch {
+          // best effort
+        }
       }
+      desktopCopied = true;
     }
-    desktopCopied = true;
   }
 
   return { internalPath, visiblePath, visibleCopied, desktopPath, desktopCopied };

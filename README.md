@@ -193,8 +193,8 @@ It uses a fixed-window failure budget (`maxCrashes` within `windowMs`), not a sl
 If your launcher script calls `launchApp(...)`, use the commands below:
 
 - `--create-app` creates native shortcut files on your OS Desktop screen and next to your script file.
-- `--register-app` recreates shortcut files (Desktop + script dir) and registers the app in the per-user OS application catalog for system search.
-- `--unregister-app` removes only the per-user OS registration entry.
+- `--register-app` registers the app in the per-user OS application catalog for system search (and refreshes any existing script-adjacent shortcut, without touching your Desktop).
+- `--unregister-app` removes the per-user OS registration entry.
 
 Create a shortcut on your Desktop and next to your launcher script:
 
@@ -208,19 +208,19 @@ Register app for per-user OS search:
 node path/to/your-launcher.js --register-app
 ```
 
-Per-user registration targets:
+Per-user registration targets (via `--register-app`):
 
 - **Windows / WSL**: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\<Name>.lnk`
 - **macOS**: `~/Applications/<Name>.app`
 - **Linux**: `~/.local/share/applications/<Name>.desktop`
 
-Desktop targets:
+Desktop targets (via `--create-app`):
 
 - **Windows / WSL**: `Desktop\<Name>.lnk`
 - **macOS**: `~/Desktop/<Name>.app`
 - **Linux**: `~/Desktop/<Name>.desktop` (executable)
 
-Re-running `--register-app` updates/overwrites the existing per-user entry.
+Re-running `--register-app` updates/overwrites the existing per-user entry. You can combine both flags (`--create-app --register-app`) if you wish to place a shortcut on your Desktop and register in your system search simultaneously.
 
 Runapp also keeps managed helper files in a reserved per-user folder.
 

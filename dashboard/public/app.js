@@ -77,6 +77,7 @@ const codeOutput = document.getElementById("code-output");
 const btnCopyScript = document.getElementById("btn-copy-script");
 const btnCreateShortcut = document.getElementById("btn-create-shortcut");
 const btnRegisterApp = document.getElementById("btn-register-app");
+const btnUnregisterApp = document.getElementById("btn-unregister-app");
 const btnLaunchNow = document.getElementById("btn-launch-now");
 const sectionBrowser = document.getElementById("section-browser");
 const genMaxCrashes = document.getElementById("gen-max-crashes");
@@ -657,7 +658,7 @@ function renderConfiguredApps() {
               </div>
             </div>
           </div>
-          <button class="btn btn-danger btn-sm" onclick="deleteNativeApp('${escapeJs(app.id)}', '${escapeJs(app.name)}')" title="Delete configuration">
+          <button class="btn btn-danger btn-sm" onclick="deleteNativeApp('${escapeJs(app.id)}', '${escapeJs(app.name)}')" title="Delete">
             [🗑]
           </button>
         </div>
@@ -679,8 +680,11 @@ function renderConfiguredApps() {
           <button class="btn btn-secondary btn-sm" onclick="createAppShortcut('${escapeJs(app.filePath)}')" title="Create desktop app shortcut">
             [CREATE SHORTCUT]
           </button>
-          <button class="btn btn-secondary btn-sm" onclick="registerAppStartMenu('${escapeJs(app.filePath)}')" title="Register in Windows Start Menu">
+          <button class="btn btn-secondary btn-sm" onclick="registerAppCatalog('${escapeJs(app.filePath)}')" title="Register in OS application catalog (Start Menu, Spotlight, App Menu)">
             [REGISTER APP]
+          </button>
+          <button class="btn btn-secondary btn-sm" onclick="unregisterAppCatalog('${escapeJs(app.filePath)}')" title="Unregister from OS application catalog">
+            [UNREGISTER]
           </button>
         </div>
       </div>
@@ -714,11 +718,14 @@ window.openBuilder = function(appToEdit = null) {
     if (builderTitle) builderTitle.textContent = `Edit '${appToEdit.name}'`;
     if (btnCreateShortcut) {
       btnCreateShortcut.textContent = "[↻ UPDATE SHORTCUT]";
-      btnCreateShortcut.title = "Update desktop application shortcut with new configuration";
+      btnCreateShortcut.title = "Update desktop app shortcut";
     }
     if (btnRegisterApp) {
       btnRegisterApp.textContent = "[↻ RE-REGISTER APP]";
-      btnRegisterApp.title = "Update Windows Start Menu registration";
+      btnRegisterApp.title = "Update OS application catalog registration";
+    }
+    if (btnUnregisterApp) {
+      btnUnregisterApp.style.display = "inline-flex";
     }
 
     generatorState.name = appToEdit.name || "";
@@ -761,7 +768,10 @@ window.openBuilder = function(appToEdit = null) {
     }
     if (btnRegisterApp) {
       btnRegisterApp.textContent = "[REGISTER APP]";
-      btnRegisterApp.title = "Register in Windows Start Menu";
+      btnRegisterApp.title = "Register in OS application catalog (Start Menu, Spotlight, App Menu)";
+    }
+    if (btnUnregisterApp) {
+      btnUnregisterApp.style.display = "none";
     }
 
     generatorState.projectPath = "";
@@ -869,7 +879,7 @@ window.createAppShortcut = async function(scriptPath) {
   }
 };
 
-window.registerAppStartMenu = async function(scriptPath) {
+window.registerAppCatalog = async function(scriptPath) {
   try {
     const res = await fetch("/api/actions/register-app", {
       method: "POST",
@@ -879,9 +889,26 @@ window.registerAppStartMenu = async function(scriptPath) {
     const result = await res.json();
     if (!res.ok) throw new Error(result.error || "Registration failed");
 
-    showToast("App registered in Start Menu", "success");
+    showToast("App registered in OS application catalog", "success");
   } catch (err) {
     showToast(`Registration failed: ${err.message}`, "error");
+  }
+};
+window.registerAppStartMenu = window.registerAppCatalog;
+
+window.unregisterAppCatalog = async function(scriptPath) {
+  try {
+    const res = await fetch("/api/actions/unregister-app", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scriptPath }),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.error || "Unregistration failed");
+
+    showToast("App unregistered from OS application catalog", "success");
+  } catch (err) {
+    showToast(`Unregistration failed: ${err.message}`, "error");
   }
 };
 
@@ -1324,12 +1351,39 @@ btnRegisterApp?.addEventListener("click", async () => {
     const result = await res.json();
     if (!res.ok) throw new Error(result.error || "Registration failed");
 
-    showToast("App registered in Windows Start Menu!", "success");
+    showToast("App registered in OS application catalog!", "success");
   } catch (err) {
     showToast(`Registration error: ${err.message}`, "error");
   } finally {
     btnRegisterApp.disabled = false;
     btnRegisterApp.textContent = editingAppId ? "[↻ RE-REGISTER APP]" : "[REGISTER APP]";
+  }
+});
+
+btnUnregisterApp?.addEventListener("click", async () => {
+  if (!lastSavedScriptPath) {
+    showToast("No saved app script to unregister", "error");
+    return;
+  }
+
+  try {
+    btnUnregisterApp.disabled = true;
+    btnUnregisterApp.textContent = "[UNREGISTERING...]";
+
+    const res = await fetch("/api/actions/unregister-app", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scriptPath: lastSavedScriptPath }),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.error || "Unregistration failed");
+
+    showToast("App unregistered from OS application catalog!", "success");
+  } catch (err) {
+    showToast(`Unregistration error: ${err.message}`, "error");
+  } finally {
+    btnUnregisterApp.disabled = false;
+    btnUnregisterApp.textContent = "[UNREGISTER APP]";
   }
 });
 

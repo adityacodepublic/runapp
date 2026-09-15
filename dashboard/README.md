@@ -10,7 +10,7 @@ Lightweight GUI window and management dashboard for `runapp`.
 - **Quick Directory Navigation**: Open working directories in OS file explorer or VS Code / Cursor.
 - **Visual App Configuration Builder**: Interactive form to configure new multi-window and service stacks.
 - **Executable Launcher Recipe & Code Export**: Copy pre-formatted Node.js launcher scripts with one click.
-- **Desktop & Start Menu Integration**: Create native OS desktop shortcuts and register apps into the Windows Start Menu.
+- **Desktop & OS Search Integration**: Create native OS desktop shortcuts and register/unregister apps in system search catalogs (Windows Start Menu, macOS Spotlight, Linux App Menus).
 - **Self-Hosted**: Boots as a native Chromium app window powered by `runapp` itself!
 
 ## Running the Dashboard
@@ -19,9 +19,17 @@ Lightweight GUI window and management dashboard for `runapp`.
 ```bash
 runapp dashboard
 ```
-To install and register the Dashboard directly into your Windows Start Menu and Desktop:
+Register the Dashboard directly into your OS application catalog (Start Menu, Spotlight, App Menu):
 ```bash
 runapp dashboard --register-app
+```
+Create a shortcut on your Desktop screen:
+```bash
+runapp dashboard --create-app
+```
+Remove the Dashboard from your OS application catalog:
+```bash
+runapp dashboard --unregister-app
 ```
 
 ### Direct Script Execution
