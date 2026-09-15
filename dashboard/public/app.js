@@ -690,13 +690,13 @@ function renderConfiguredApps() {
         </div>
 
         <div class="configured-card-actions">
-          <button class="btn btn-secondary btn-sm" onclick="editApp('${escapeJs(app.id)}')" title="Edit application configuration">
+          <button class="btn btn-secondary btn-sm" onclick="editApp('${escapeJs(app.id)}')" title="Edit application">
             [✎ EDIT]
           </button>
-          <button class="btn btn-secondary btn-sm" onclick="launchNativeApp('${escapeJs(app.filePath)}')" title="Launch application directly">
+          <button class="btn btn-secondary btn-sm" onclick="launchNativeApp('${escapeJs(app.filePath)}')" title="Launch application">
             [▶ LAUNCH]
           </button>
-          <button class="btn btn-secondary btn-sm" onclick="promptSetupFromCard('${escapeJs(app.filePath)}', '${escapeJs(app.name)}')" title="Configure desktop shortcut & system search integration">
+          <button class="btn btn-secondary btn-sm" onclick="promptSetupFromCard('${escapeJs(app.filePath)}', '${escapeJs(app.name)}')" title="Configure shortcuts and system search">
             [SETUP APP]
           </button>
         </div>
@@ -846,10 +846,10 @@ window.openSetupModal = function(ctx) {
   if (setupModalTitle) {
     setupModalTitle.textContent = ctx.source === "card"
       ? "Setup Application"
-      : (ctx.isEdit ? "Update Application Launcher" : "Create Application Launcher");
+      : (ctx.isEdit ? "Update Application" : "Create Application");
   }
   if (setupModalSubtitle) {
-    setupModalSubtitle.innerHTML = `Configure desktop shortcut & system search for <code>${escapeHtml(ctx.name || "App")}</code>`;
+    setupModalSubtitle.innerHTML = `Shortcut and search options for <code>${escapeHtml(ctx.name || "App")}</code>`;
   }
   if (setupOptDesktop) setupOptDesktop.checked = true;
   if (setupOptRegister) setupOptRegister.checked = true;
@@ -1384,13 +1384,13 @@ btnConfirmSetupModal?.addEventListener("click", async () => {
         });
       }
 
-      let msg = "Application saved successfully!";
+      let msg = "Application saved!";
       if (wantDesktop && wantRegister) {
-        msg = "Application saved with Desktop shortcut & System search registration!";
+        msg = "Saved with desktop shortcut and system search!";
       } else if (wantDesktop) {
-        msg = "Application saved with Desktop shortcut!";
+        msg = "Saved with desktop shortcut!";
       } else if (wantRegister) {
-        msg = "Application saved and registered in System search!";
+        msg = "Saved and registered in system search!";
       }
 
       showToast(msg, "success");
@@ -1421,15 +1421,15 @@ btnConfirmSetupModal?.addEventListener("click", async () => {
         });
       }
 
-      let msg = "Application options updated!";
+      let msg = "Settings updated!";
       if (wantDesktop && wantRegister) {
-        msg = "Desktop shortcut & System search registration updated!";
+        msg = "Desktop shortcut and system search updated!";
       } else if (wantDesktop) {
         msg = "Desktop shortcut updated!";
       } else if (wantRegister) {
-        msg = "Registered in System search!";
+        msg = "Registered in system search!";
       } else {
-        msg = "Unregistered from System search!";
+        msg = "Unregistered from system search!";
       }
 
       showToast(msg, "success");
@@ -1468,7 +1468,7 @@ btnDeleteUnregister?.addEventListener("click", async () => {
     const result = await res.json();
     if (!res.ok) throw new Error(result.error || "Unregister failed");
 
-    showToast(`Application '${appName}' unregistered from OS catalog`, "success");
+    showToast(`'${appName}' unregistered from system search`, "success");
     closeDeleteModal();
   } catch (err) {
     showToast(`Unregister failed: ${err.message}`, "error");
@@ -1492,7 +1492,7 @@ btnDeleteFully?.addEventListener("click", async () => {
     const result = await res.json();
     if (!res.ok) throw new Error(result.error || "Delete failed");
 
-    showToast(`Application '${appName}' deleted fully`, "success");
+    showToast(`'${appName}' deleted completely`, "success");
     closeDeleteModal();
     fetchConfiguredApps();
   } catch (err) {
