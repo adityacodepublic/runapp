@@ -1035,8 +1035,11 @@ function renderCommandsInputs() {
       ${cmd.showAdvanced ? `
         <div class="dynamic-secondary-grid">
           <div class="form-group">
-            <label>PORT CHECK URL</label>
-            <input type="url" value="${escapeHtml(cmd.portCheckUrl || '')}" placeholder="http://localhost:3000" oninput="updateCommandField(${idx}, 'portCheckUrl', this.value)" spellcheck="false">
+            <label>
+              PORT CHECK URL
+              <span class="label-help-icon" title="Runs only when this port is free. If a service is already running on this port, execution is skipped.">i</span>
+            </label>
+            <input type="url" value="${escapeHtml(cmd.portCheckUrl || '')}" placeholder="http://localhost:3000" oninput="updateCommandField(${idx}, 'portCheckUrl', this.value)" spellcheck="false" title="Runs only when this port is free. If a service is already running on this port, execution is skipped.">
           </div>
           <div class="form-group">
             <label>READINESS TIMEOUT (MS)</label>

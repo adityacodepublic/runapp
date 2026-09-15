@@ -933,6 +933,33 @@ a.command-code:hover {
   font-weight: 700;
   letter-spacing: 0.06em;
   color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.label-help-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid var(--border-visible);
+  color: var(--ink-secondary);
+  font-size: 0.62rem;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  transition: color 0.15s, border-color 0.15s, background-color 0.15s;
+  user-select: none;
+}
+
+.label-help-icon:hover {
+  color: var(--color-brand-red);
+  border-color: var(--color-brand-red);
+  background: rgba(215, 25, 33, 0.1);
 }
 
 .form-group input,
