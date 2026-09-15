@@ -43,7 +43,7 @@ await launchApp({
 
 ## How It Works
 
-1. **Start Services**: Runs `commands` in order, polling `portCheck.url` until each service is ready.
+1. **Start Services**: Runs `commands` in order (skipping commands whose `portCheck.url` is already running), polling until each service is ready.
 2. **Launch Windows**: Opens `browser.windows` in standalone app mode or browser tab mode.
 3. **Monitor Process Tree**: Tracks browser windows and all child processes.
 4. **Auto-Cleanup**: When all managed windows close, gracefully shuts down background processes (SIGINT/SIGTERM, killing child process trees).
@@ -55,6 +55,7 @@ await launchApp({
 | Option | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `name` | string | ✓ | Application name (used for single-instance lock and shortcut naming) |
+| `mutexName` | string | | Custom single-instance mutex identifier (auto-derived from `name` if omitted) |
 | `mode` | string | | `"window"` (default if windows defined), `"service"`, or `"detached"` |
 | `browser` | object | | Browser settings and window configurations (required in `"window"` mode) |
 | `commands` | array | | Background services to spawn and monitor |
@@ -62,6 +63,9 @@ await launchApp({
 | `retry` | object | | Service crash recovery policy (`maxCrashes`, `windowMs`, `restartDelayMs`) |
 | `logsDir` | string | | Directory to write stdout/stderr logs (omit to disable logging) |
 | `debug` | boolean | | Enable detailed process tree logging (default: `false`) |
+| `onReady` | function | | Lifecycle callback invoked when commands are ready and browser connects |
+| `onClose` | function | | Lifecycle callback invoked when managed windows close (before shutdown) |
+| `onError` | function | | Lifecycle callback invoked on fatal startup or runtime errors |
 
 ### Browser Configuration
 
@@ -101,8 +105,8 @@ commands: [
     path: "./packages/api",        // Working directory
     env: { PORT: "3000" },         // Custom environment variables
     portCheck: {
-      url: "http://localhost:3000",
-      timeout: 60000,              // Timeout in ms (default: 60000)
+      url: "http://localhost:3000",// Runs only if port is free; skips command if already listening
+      timeout: 60000,              // Readiness timeout in ms (default: 60000)
     },
   },
 ]
@@ -116,6 +120,20 @@ retry: {
   windowMs: 60000,      // Time window in ms for counting crashes (default: 60000)
   restartDelayMs: 1000, // Delay before restarting a failed process (default: 1000)
 }
+```
+
+### Lifecycle Callbacks
+
+```javascript
+onReady: () => {
+  console.log("Services are ready and browser connected!");
+},
+onClose: async () => {
+  // Perform custom cleanup before launcher terminates
+},
+onError: (error) => {
+  console.error("Fatal launcher error:", error);
+},
 ```
 
 ### Launch Modes
