@@ -4,7 +4,11 @@ let launchApp;
 try {
   ({ launchApp } = await import("../dist/index.js"));
 } catch {
-  ({ launchApp } = await import("runapp"));
+  try {
+    ({ launchApp } = await import("@gitcodepublic/runapp"));
+  } catch {
+    ({ launchApp } = await import("runapp"));
+  }
 }
 
 const __filename = fileURLToPath(import.meta.url);

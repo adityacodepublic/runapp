@@ -1308,7 +1308,7 @@ function updateGeneratedCode() {
   const jsonString = JSON.stringify(config, null, 2);
 
   const script = [
-    `import { launchApp } from "runapp";`,
+    `import { launchApp } from "@gitcodepublic/runapp";`,
     ``,
     `await launchApp(${jsonString});`,
     ``,

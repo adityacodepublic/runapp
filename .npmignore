@@ -1,0 +1,7 @@
+*.lnk
+*.log
+tests/
+coverage/
+.turbo/
+.env*
+.DS_Store

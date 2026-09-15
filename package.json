@@ -1,10 +1,13 @@
 {
-  "name": "runapp",
+  "name": "@gitcodepublic/runapp",
   "version": "0.1.0",
   "description": "Launch applications with window monitoring and graceful shutdown",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "runapp": "./dist/cli.js"
   },
@@ -20,7 +23,8 @@
   },
   "files": [
     "dist",
-    "dashboard"
+    "dashboard",
+    "!dashboard/*.lnk"
   ],
   "scripts": {
     "build": "tsup",

@@ -14,13 +14,13 @@ Launch web applications with background services, process tree monitoring, and a
 ## Installation
 
 ```bash
-npm install runapp
+npm install @gitcodepublic/runapp
 ```
 
 ## Quick Start
 
 ```javascript
-import { launchApp } from "runapp";
+import { launchApp } from "@gitcodepublic/runapp";
 
 await launchApp({
   name: "MyApp",
@@ -175,6 +175,12 @@ node your-launcher.js --unregister-app
 `runapp` provides a command-line interface and built-in management GUI:
 
 ```bash
+# Run directly via npx without global install:
+npx @gitcodepublic/runapp dashboard
+
+# Or install globally:
+# npm install -g @gitcodepublic/runapp
+
 # Open the visual GUI management dashboard
 runapp dashboard
 

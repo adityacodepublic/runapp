@@ -38,6 +38,12 @@ try {
   if (!fs.existsSync(linkPath)) {
     fs.symlinkSync(repoDir, linkPath, "junction");
   }
+  const scopeDir = path.join(nmDir, "@gitcodepublic");
+  const scopedLinkPath = path.join(scopeDir, "runapp");
+  if (!fs.existsSync(scopeDir)) fs.mkdirSync(scopeDir, { recursive: true });
+  if (!fs.existsSync(scopedLinkPath)) {
+    fs.symlinkSync(repoDir, scopedLinkPath, "junction");
+  }
   const pkgPath = path.join(RUNAPP_DIR, "package.json");
   if (!fs.existsSync(pkgPath)) {
     fs.writeFileSync(pkgPath, JSON.stringify({ name: "runapp-native-storage", type: "module" }, null, 2));
