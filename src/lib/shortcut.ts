@@ -68,6 +68,10 @@ export interface CreateShortcutResult {
   visiblePath: string;
   /** Whether the visible artifact was copied/updated. */
   visibleCopied: boolean;
+  /** User-visible artifact copy path on the actual OS Desktop screen. */
+  desktopPath?: string;
+  /** Whether the desktop artifact was copied/updated. */
+  desktopCopied?: boolean;
 }
 
 /**
@@ -179,7 +183,88 @@ export async function createShortcut(
     visibleCopied = true;
   }
 
-  return { internalPath, visiblePath, visibleCopied };
+  let desktopPath: string | undefined;
+  let desktopCopied = false;
+  const desktopDir = getOSDesktopDir();
+  if (desktopDir && fs.existsSync(desktopDir)) {
+    desktopPath = path.join(desktopDir, path.basename(internalPath));
+    copyArtifact(internalPath, desktopPath);
+    if (process.platform === "linux" && !isWSL() && desktopPath.endsWith(".desktop")) {
+      try {
+        fs.chmodSync(desktopPath, 0o755);
+      } catch {
+        // best effort
+      }
+    }
+    desktopCopied = true;
+  }
+
+  return { internalPath, visiblePath, visibleCopied, desktopPath, desktopCopied };
+}
+
+/**
+ * Resolve the user's actual Desktop directory across platforms:
+ * - Windows: C:\Users\<Username>\Desktop (or OneDrive\Desktop if redirected)
+ * - WSL: /mnt/c/Users/<Username>/Desktop
+ * - macOS: /Users/<Username>/Desktop
+ * - Linux: ~/Desktop (resolved via XDG_DESKTOP_DIR if available)
+ */
+export function getOSDesktopDir(): string | null {
+  if (process.platform === "win32") {
+    const home = os.homedir();
+    const oneDriveDesktop = path.join(home, "OneDrive", "Desktop");
+    if (fs.existsSync(oneDriveDesktop)) return oneDriveDesktop;
+    const standardDesktop = path.join(home, "Desktop");
+    if (fs.existsSync(standardDesktop)) return standardDesktop;
+    return standardDesktop;
+  }
+
+  if (isWSL()) {
+    try {
+      const winUser = spawnSync("cmd.exe", ["/c", "echo", "%USERPROFILE%"], {
+        windowsHide: true,
+        timeout: 5000,
+      })
+        .stdout.toString()
+        .trim();
+      if (winUser) {
+        const wslPath = spawnSync("wslpath", [winUser], { timeout: 5000 })
+          .stdout.toString()
+          .trim();
+        if (wslPath) {
+          const oneDrive = path.join(wslPath, "OneDrive", "Desktop");
+          if (fs.existsSync(oneDrive)) return oneDrive;
+          const std = path.join(wslPath, "Desktop");
+          if (fs.existsSync(std)) return std;
+        }
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  if (process.platform === "darwin") {
+    const macDesktop = path.join(os.homedir(), "Desktop");
+    return fs.existsSync(macDesktop) ? macDesktop : null;
+  }
+
+  // Linux: check ~/.config/user-dirs.dirs for XDG_DESKTOP_DIR
+  try {
+    const userDirsFile = path.join(os.homedir(), ".config", "user-dirs.dirs");
+    if (fs.existsSync(userDirsFile)) {
+      const content = fs.readFileSync(userDirsFile, "utf8");
+      const match = content.match(/^XDG_DESKTOP_DIR="?([^"\r\n]+)"?/m);
+      if (match && match[1]) {
+        const resolved = match[1].replace("$HOME", os.homedir());
+        if (fs.existsSync(resolved)) return resolved;
+      }
+    }
+  } catch {
+    // Fall through
+  }
+
+  const defaultDesktop = path.join(os.homedir(), "Desktop");
+  return defaultDesktop;
 }
 
 function getReservedShortcutDir(identity: string, scriptPath: string): string {

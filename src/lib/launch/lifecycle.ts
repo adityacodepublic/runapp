@@ -51,6 +51,9 @@ export async function handleShortcutLifecycle({
         icon,
       });
       console.log(`Shortcut created: ${created.visiblePath}`);
+      if (created.desktopCopied && created.desktopPath) {
+        console.log(`Desktop shortcut created: ${created.desktopPath}`);
+      }
     } catch (error) {
       reportAndExit(error);
     }
@@ -73,6 +76,9 @@ export async function handleShortcutLifecycle({
       });
       if (created.visibleCopied) {
         console.log(`Shortcut refreshed: ${created.visiblePath}`);
+      }
+      if (created.desktopCopied && created.desktopPath) {
+        console.log(`Desktop shortcut refreshed: ${created.desktopPath}`);
       }
 
       const registeredPath = await registerShortcut({

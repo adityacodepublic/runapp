@@ -148,7 +148,7 @@ Target resolution for `status`/`stop`:
 
 ```javascript
 {
-  command: "node server.js", // Single-string command (splits on whitespace)
+  command: "node server.js", // Single-string command executed via system shell (e.g. "pnpm dev")
   // -- OR use structured form: --
   // cmd: "node",            // Executable (takes precedence over command)
   // args: ["server.js"],    // Arguments
@@ -192,11 +192,11 @@ It uses a fixed-window failure budget (`maxCrashes` within `windowMs`), not a sl
 
 If your launcher script calls `launchApp(...)`, use the commands below:
 
-- `--create-app` creates app shortcut files in a reserved folder, then creates a visible shortcut next to your script.
-- `--register-app` recreates shortcut files and registers the app for per-user OS search.
+- `--create-app` creates native shortcut files on your OS Desktop screen and next to your script file.
+- `--register-app` recreates shortcut files (Desktop + script dir) and registers the app in the per-user OS application catalog for system search.
 - `--unregister-app` removes only the per-user OS registration entry.
 
-Create a shortcut next to your launcher script:
+Create a shortcut on your Desktop and next to your launcher script:
 
 ```bash
 node path/to/your-launcher.js --create-app
@@ -213,6 +213,12 @@ Per-user registration targets:
 - **Windows / WSL**: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\<Name>.lnk`
 - **macOS**: `~/Applications/<Name>.app`
 - **Linux**: `~/.local/share/applications/<Name>.desktop`
+
+Desktop targets:
+
+- **Windows / WSL**: `Desktop\<Name>.lnk`
+- **macOS**: `~/Desktop/<Name>.app`
+- **Linux**: `~/Desktop/<Name>.desktop` (executable)
 
 Re-running `--register-app` updates/overwrites the existing per-user entry.
 
