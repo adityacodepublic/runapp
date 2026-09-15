@@ -48,13 +48,10 @@ export interface CreateShortcutOptions {
    */
   visibleCopyMode?: "always" | "if-exists";
   /**
-   * Controls whether a copy is placed on the user's OS Desktop screen.
-   * "always" writes/overwrites the desktop copy (default for --create-app).
-   * "if-exists" updates only when the desktop shortcut already exists.
-   * "never" skips copying to the desktop (used for --register-app).
-   * Defaults to "always".
+   * Whether to place a copy on the user's OS Desktop screen.
+   * Defaults to true (set to false for --register-app).
    */
-  desktopCopyMode?: "always" | "if-exists" | "never";
+  desktop?: boolean;
 }
 
 export interface RegisterShortcutOptions {
@@ -99,7 +96,7 @@ export async function createShortcut(
     icon,
     runtime = process.execPath,
     visibleCopyMode = "always",
-    desktopCopyMode = "always",
+    desktop = true,
   } = options;
 
   const scriptDir = path.dirname(scriptPath);
@@ -194,15 +191,10 @@ export async function createShortcut(
 
   let desktopPath: string | undefined;
   let desktopCopied = false;
-  const desktopDir = getOSDesktopDir();
-  if (desktopDir && fs.existsSync(desktopDir)) {
-    const candidateDesktopPath = path.join(desktopDir, path.basename(internalPath));
-    const shouldCopyDesktop =
-      desktopCopyMode === "always" ||
-      (desktopCopyMode === "if-exists" && fs.existsSync(candidateDesktopPath));
-
-    if (shouldCopyDesktop) {
-      desktopPath = candidateDesktopPath;
+  if (desktop) {
+    const desktopDir = getOSDesktopDir();
+    if (desktopDir && fs.existsSync(desktopDir)) {
+      desktopPath = path.join(desktopDir, path.basename(internalPath));
       copyArtifact(internalPath, desktopPath);
       if (process.platform === "linux" && !isWSL() && desktopPath.endsWith(".desktop")) {
         try {

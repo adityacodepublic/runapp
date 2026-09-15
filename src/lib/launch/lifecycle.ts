@@ -55,7 +55,7 @@ export async function handleShortcutLifecycle({
         scriptPath,
         icon,
         visibleCopyMode: hasCreate ? "always" : "if-exists",
-        desktopCopyMode: hasCreate ? "always" : "never",
+        desktop: hasCreate,
       });
 
       if (hasCreate) {
