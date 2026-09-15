@@ -24,7 +24,7 @@
   ],
   "scripts": {
     "build": "tsup",
-                                        "dev": "tsup --watch",
+    "dev": "tsup --watch",
     "dashboard": "node dashboard/launcher.mjs"
   },
   "dependencies": {
@@ -40,7 +40,9 @@
   },
   "keywords": [
     "launcher",
+    "projects shortcut",
     "process-manager",
+    "shortcut",
     "windows"
   ],
   "license": "MIT"
