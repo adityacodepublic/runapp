@@ -32,7 +32,7 @@ await launchApp({
   },
   commands: [
     {
-      cmd: "node",
+      cmd: process.execPath,
       args: ["server.mjs"],
       path: __dirname,
       portCheck: {

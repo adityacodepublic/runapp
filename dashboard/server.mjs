@@ -3,12 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import net from "node:net";
-import { spawn, exec } from "node:child_process";
+import { spawn, exec, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -609,7 +610,7 @@ const server = http.createServer(async (req, res) => {
         const shouldUnregister = urlObj.searchParams.get("unregister") !== "false";
         if (shouldUnregister) {
           try {
-            await execAsync(`node "${filePath}" --unregister-app`);
+            await execFileAsync(process.execPath, [filePath, "--unregister-app"]);
           } catch {
             // best effort unregister
           }
@@ -850,7 +851,7 @@ const server = http.createServer(async (req, res) => {
 
       if (createShortcut) {
         try {
-          const { stdout } = await execAsync(`node "${targetFile}" --create-app`);
+          const { stdout } = await execFileAsync(process.execPath, [targetFile, "--create-app"]);
           shortcutOutput = stdout.trim();
         } catch (err) {
           shortcutOutput = `Error: ${err.message}`;
@@ -859,14 +860,14 @@ const server = http.createServer(async (req, res) => {
 
       if (registerApp) {
         try {
-          const { stdout } = await execAsync(`node "${targetFile}" --register-app`);
+          const { stdout } = await execFileAsync(process.execPath, [targetFile, "--register-app"]);
           registerOutput = stdout.trim();
         } catch (err) {
           registerOutput = `Error: ${err.message}`;
         }
       } else if (body.unregisterApp) {
         try {
-          const { stdout } = await execAsync(`node "${targetFile}" --unregister-app`);
+          const { stdout } = await execFileAsync(process.execPath, [targetFile, "--unregister-app"]);
           registerOutput = stdout.trim();
         } catch (err) {
           registerOutput = `Error: ${err.message}`;
@@ -895,7 +896,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       try {
-        const { stdout } = await execAsync(`node "${body.scriptPath}" --create-app`);
+        const { stdout } = await execFileAsync(process.execPath, [body.scriptPath, "--create-app"]);
         sendJson(res, 200, { ok: true, output: stdout.trim() || "Shortcut created successfully" });
       } catch (err) {
         sendJson(res, 500, { error: `Failed to create shortcut: ${err.message}` });
@@ -912,7 +913,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       try {
-        const { stdout } = await execAsync(`node "${body.scriptPath}" --register-app`);
+        const { stdout } = await execFileAsync(process.execPath, [body.scriptPath, "--register-app"]);
         sendJson(res, 200, { ok: true, output: stdout.trim() || "Registered app in OS application catalog" });
       } catch (err) {
         sendJson(res, 500, { error: `Failed to register app: ${err.message}` });
@@ -929,7 +930,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       try {
-        const { stdout } = await execAsync(`node "${body.scriptPath}" --unregister-app`);
+        const { stdout } = await execFileAsync(process.execPath, [body.scriptPath, "--unregister-app"]);
         sendJson(res, 200, { ok: true, output: stdout.trim() || "Unregistered app from OS application catalog" });
       } catch (err) {
         sendJson(res, 500, { error: `Failed to unregister app: ${err.message}` });
@@ -946,7 +947,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       try {
-        const child = spawn("node", [body.scriptPath], {
+        const child = spawn(process.execPath, [body.scriptPath], {
           detached: true,
           stdio: "ignore",
           windowsHide: false,
