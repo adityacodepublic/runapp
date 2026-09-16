@@ -5,6 +5,7 @@ yarn.lock
 .DS_Store
 .env
 .env.local
+.agents
 dist/
 build/
 coverage/
