@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crossSpawn from "cross-spawn";
 import { prepareIconAssets } from "./icon-normalize.js";
 import {
   MISSING_SCRIPT_MESSAGE,
@@ -539,7 +540,27 @@ function createWindowsShortcut(
   // version-manager junctions without knowing their installation layout.
   const toolDirs = new Set<string>();
   const seen = new Set<string>();
-  for (const entry of [path.dirname(runtime), ...(process.env.PATH || "").split(path.delimiter)]) {
+  // A PATH entry can contain a launcher/shim rather than Node itself. Ask the
+  // Node available to this process for its executable before persisting PATH.
+  // This is optional: Bun-only applications do not require Node.
+  let nodeDir: string | undefined;
+  const nodeProbe = crossSpawn.sync("node", [
+    "-p", "JSON.stringify(process.versions.bun ? null : process.execPath)",
+  ], { cwd: scriptDir, encoding: "utf8", windowsHide: true, timeout: 5000 });
+  if (!nodeProbe.error && nodeProbe.status === 0) {
+    try {
+      const executable: unknown = JSON.parse(nodeProbe.stdout.trim());
+      if (typeof executable === "string" && path.isAbsolute(executable)) {
+        const resolved = fs.realpathSync(executable);
+        if (fs.statSync(resolved).isFile()) nodeDir = path.dirname(resolved);
+      }
+    } catch {
+      // An unavailable or nonstandard Node launcher must not prevent creation.
+    }
+  }
+  const inheritedPath = Object.entries(process.env)
+    .find(([key]) => key.toUpperCase() === "PATH")?.[1] || "";
+  for (const entry of [path.dirname(runtime), nodeDir, ...inheritedPath.split(path.delimiter)]) {
     if (!entry || !path.isAbsolute(entry)) continue;
     try {
       const resolved = fs.realpathSync(entry);
