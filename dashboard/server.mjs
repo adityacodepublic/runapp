@@ -184,14 +184,14 @@ function analyzeProjectFolder(folderPath) {
       const scripts = pkg.scripts || {};
       if (scripts.dev) {
         result.commands.push({
-          command: "pnpm dev",
+          command: `${process.versions.bun ? "bun" : "npm"} run dev`,
           path: folderPath,
           portCheckUrl: "http://localhost:3000",
           portTimeout: 60000,
         });
       } else if (scripts.start) {
         result.commands.push({
-          command: "npm start",
+          command: `${process.versions.bun ? "bun" : "npm"} run start`,
           path: folderPath,
           portCheckUrl: "http://localhost:3000",
           portTimeout: 60000,
@@ -948,12 +948,17 @@ const server = http.createServer(async (req, res) => {
 
       try {
         const child = spawn(process.execPath, [body.scriptPath], {
+          cwd: path.dirname(path.resolve(body.scriptPath)),
           detached: true,
           stdio: "ignore",
           windowsHide: false,
         });
+        await new Promise((resolve, reject) => {
+          child.once("error", reject);
+          child.once("spawn", resolve);
+        });
         child.unref();
-        sendJson(res, 200, { ok: true, message: `Application started with PID ${child.pid}` });
+        sendJson(res, 200, { ok: true, pid: child.pid, message: `Application started with PID ${child.pid}` });
       } catch (err) {
         sendJson(res, 500, { error: `Failed to launch app: ${err.message}` });
       }

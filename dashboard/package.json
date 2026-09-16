@@ -3,9 +3,5 @@
   "version": "0.1.0",
   "description": "Management dashboard and GUI window for runapp",
   "type": "module",
-  "scripts": {
-    "start": "node server.mjs",
-    "launch": "node launcher.mjs"
-  },
   "license": "MIT"
 }

@@ -1,6 +1,6 @@
 {
   "name": "@gitcodepublic/runapp",
-  "version": "0.1.1-beta.0",
+  "version": "0.1.1-beta.1",
   "description": "Launch applications with window monitoring and graceful shutdown",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -28,15 +28,16 @@
   ],
   "scripts": {
     "build": "tsup",
-    "dev": "tsup --watch",
-    "dashboard": "node dashboard/launcher.mjs"
+    "dev": "tsup --watch"
   },
   "dependencies": {
+    "cross-spawn": "^7.0.6",
     "png-to-ico": "^3.0.1",
     "sharp": "^0.34.5",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
     "@types/node": "^25.3.2",
     "@types/ws": "^8.18.1",
     "tsup": "^8.5.1",

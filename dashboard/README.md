@@ -35,15 +35,14 @@ runapp dashboard --unregister-app
 ### Direct Script Execution
 ```bash
 node dashboard/launcher.mjs
-```
-Or via npm script:
-```bash
-pnpm dashboard
+# With Bun:
+bun dashboard/launcher.mjs
 ```
 
 ### Headless Web Server Only
 ```bash
 runapp dashboard --headless
 # or: node dashboard/server.mjs
+# or: bun dashboard/server.mjs
 ```
 The dashboard web UI will be accessible at [http://127.0.0.1:4188](http://127.0.0.1:4188).

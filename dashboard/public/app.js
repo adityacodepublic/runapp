@@ -1091,7 +1091,7 @@ btnAddWindow?.addEventListener("click", () => {
 
 btnAddCommand?.addEventListener("click", () => {
   generatorState.commands.push({
-    command: "pnpm dev",
+    command: "",
     path: generatorState.projectPath || "./",
     portCheckUrl: "",
     portTimeout: "",
@@ -1268,7 +1268,7 @@ function buildConfigObject() {
   if (generatorState.commands.length > 0) {
     config.commands = generatorState.commands.map((cmd) => {
       const item = {
-        command: cmd.command || "node index.js",
+        command: cmd.command.trim(),
       };
       if (cmd.path && cmd.path !== "./") {
         item.path = cmd.path;
@@ -1299,6 +1299,11 @@ function buildConfigObject() {
 }
 
 function updateGeneratedCode() {
+  if (generatorState.commands.some((cmd) => !cmd.command?.trim())) {
+    clearTimeout(autoSaveTimer);
+    codeOutput.textContent = "// Enter a command for every service before saving or copying.";
+    return;
+  }
   if (!generatorState.name && generatorState.commands.length === 0 && generatorState.windows.length === 0) {
     codeOutput.textContent = `// Target a project directory above or enter application details to generate recipe.`;
     return;
@@ -1323,6 +1328,10 @@ function updateGeneratedCode() {
 
 btnCopyScript?.addEventListener("click", async (e) => {
   e?.stopPropagation();
+  if (codeOutput.textContent.startsWith("//")) {
+    showToast("Complete the application configuration before copying", "error");
+    return;
+  }
   try {
     await navigator.clipboard.writeText(codeOutput.textContent);
     showToast("Script copied to clipboard", "success");
@@ -1333,6 +1342,10 @@ btnCopyScript?.addEventListener("click", async (e) => {
 
 btnSaveAppAction?.addEventListener("click", async () => {
   clearTimeout(autoSaveTimer);
+  if (generatorState.commands.some((cmd) => !cmd.command?.trim())) {
+    showToast("Enter a command for every service", "error");
+    return;
+  }
   if (!generatorState.name.trim() || (generatorState.commands.length === 0 && generatorState.windows.length === 0)) {
     showToast("Please enter an APP NAME and configure at least one service or window", "error");
     return;
@@ -1360,7 +1373,7 @@ btnConfirmSetupModal?.addEventListener("click", async () => {
 
     if (currentSetupContext.source === "builder") {
       const saved = await saveCurrentScriptNative(false);
-      if (!saved && !lastSavedScriptPath) {
+      if (!saved) {
         throw new Error("Failed to save application script");
       }
       const targetScript = lastSavedScriptPath;
@@ -1523,7 +1536,7 @@ document.addEventListener("keydown", (e) => {
 btnLaunchNow?.addEventListener("click", async () => {
   clearTimeout(autoSaveTimer);
   const saved = await saveCurrentScriptNative(false);
-  if (!saved && !lastSavedScriptPath) {
+  if (!saved) {
     showToast("Please enter an APP NAME and configure at least one service or window", "error");
     return;
   }
@@ -1629,4 +1642,3 @@ function init() {
 }
 
 init();
-

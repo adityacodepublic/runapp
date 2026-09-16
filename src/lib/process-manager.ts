@@ -1,4 +1,5 @@
-import { exec, spawn } from "node:child_process";
+import { exec } from "node:child_process";
+import spawn from "cross-spawn";
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
