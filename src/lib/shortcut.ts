@@ -108,7 +108,12 @@ export async function createShortcut(
   const artifactsDir = getReservedShortcutDir(identity, scriptPath);
   ensureDirExists(artifactsDir);
   const iconTarget = process.platform === "win32" || isWSL() ? "windows" : "unix";
-  const iconAssets = await prepareIconAssets(icon, artifactsDir, iconTarget);
+  const [iconAssets, windowsToolPath] = await Promise.all([
+    prepareIconAssets(icon, artifactsDir, iconTarget),
+    process.platform === "win32"
+      ? prepareWindowsToolPath(runtime, scriptDir)
+      : Promise.resolve(""),
+  ]);
 
   let internalPath: string;
 
@@ -142,6 +147,7 @@ export async function createShortcut(
       artifactsDir,
       iconAssets.windowsIcoPath,
       runtime,
+      windowsToolPath,
     );
   } else if (isWSL()) {
     // Script on the Windows filesystem (/mnt/d/...): node_modules are Windows binaries.
@@ -527,6 +533,60 @@ function shellSingleQuote(s: string): string {
   return `'${s.replace(/'/g, `'"'"'`)}'`;
 }
 
+async function prepareWindowsToolPath(runtime: string, scriptDir: string): Promise<string> {
+  // Probe the executable, not just its PATH directory: version-manager shims
+  // can live elsewhere. Failure is optional for applications using only Bun.
+  const nodeDirectory = new Promise<string | undefined>((resolve) => {
+    const child = crossSpawn("node", [
+      "-p", "JSON.stringify(process.versions.bun ? null : process.execPath)",
+    ], { cwd: scriptDir, windowsHide: true, timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+    let output = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (data: string) => {
+      output += data;
+      if (output.length > 65536) {
+        child.kill();
+        resolve(undefined);
+      }
+    });
+    child.once("error", () => resolve(undefined));
+    child.once("close", (code) => {
+      if (code !== 0) return resolve(undefined);
+      try {
+        const executable: unknown = JSON.parse(output.trim());
+        if (typeof executable === "string" && path.isAbsolute(executable)) {
+          const resolved = fs.realpathSync(executable);
+          if (fs.statSync(resolved).isFile()) return resolve(path.dirname(resolved));
+        }
+      } catch {
+        // Nonstandard or unavailable Node launchers must not block creation.
+      }
+      resolve(undefined);
+    });
+  });
+  const inheritedPath = Object.entries(process.env)
+    .find(([key]) => key.toUpperCase() === "PATH")?.[1] || "";
+  // Directory checks and the Node probe run concurrently, preserving PATH order.
+  const [nodeDir, directories] = await Promise.all([
+    nodeDirectory,
+    Promise.all([path.dirname(runtime), ...inheritedPath.split(path.delimiter)].map(async (entry) => {
+      if (!entry || !path.isAbsolute(entry)) return undefined;
+      try {
+        const resolved = await fs.promises.realpath(entry);
+        return (await fs.promises.stat(resolved)).isDirectory() ? resolved : undefined;
+      } catch {
+        return undefined;
+      }
+    })),
+  ]);
+  const seen = new Set<string>();
+  return [directories[0], nodeDir, ...directories.slice(1)].filter((entry): entry is string => {
+    if (!entry || seen.has(entry.toLowerCase())) return false;
+    seen.add(entry.toLowerCase());
+    return true;
+  }).join(path.delimiter);
+}
+
 function createWindowsShortcut(
   name: string,
   scriptPath: string,
@@ -534,47 +594,8 @@ function createWindowsShortcut(
   artifactsDir: string,
   iconIcoPath: string | undefined,
   runtime: string,
+  toolPath: string,
 ): string {
-  // Explorer does not inherit the terminal's PATH. Capture existing tool
-  // directories while the terminal environment is available, resolving any
-  // version-manager junctions without knowing their installation layout.
-  const toolDirs = new Set<string>();
-  const seen = new Set<string>();
-  // A PATH entry can contain a launcher/shim rather than Node itself. Ask the
-  // Node available to this process for its executable before persisting PATH.
-  // This is optional: Bun-only applications do not require Node.
-  let nodeDir: string | undefined;
-  const nodeProbe = crossSpawn.sync("node", [
-    "-p", "JSON.stringify(process.versions.bun ? null : process.execPath)",
-  ], { cwd: scriptDir, encoding: "utf8", windowsHide: true, timeout: 5000 });
-  if (!nodeProbe.error && nodeProbe.status === 0) {
-    try {
-      const executable: unknown = JSON.parse(nodeProbe.stdout.trim());
-      if (typeof executable === "string" && path.isAbsolute(executable)) {
-        const resolved = fs.realpathSync(executable);
-        if (fs.statSync(resolved).isFile()) nodeDir = path.dirname(resolved);
-      }
-    } catch {
-      // An unavailable or nonstandard Node launcher must not prevent creation.
-    }
-  }
-  const inheritedPath = Object.entries(process.env)
-    .find(([key]) => key.toUpperCase() === "PATH")?.[1] || "";
-  for (const entry of [path.dirname(runtime), nodeDir, ...inheritedPath.split(path.delimiter)]) {
-    if (!entry || !path.isAbsolute(entry)) continue;
-    try {
-      const resolved = fs.realpathSync(entry);
-      if (!fs.statSync(resolved).isDirectory()) continue;
-      const key = resolved.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      toolDirs.add(resolved);
-    } catch {
-      // Ignore stale or inaccessible PATH entries.
-    }
-  }
-  const toolPath = [...toolDirs].join(path.delimiter);
-
   const notifyScript = writeWindowsNotificationScript(
     name,
     MISSING_SCRIPT_MESSAGE,
