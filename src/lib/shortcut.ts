@@ -94,11 +94,14 @@ export async function createShortcut(
     mutexName,
     scriptPath,
     icon,
-    runtime = process.execPath,
+    runtime: runtimeInput = process.execPath,
     visibleCopyMode = "always",
     desktop = true,
   } = options;
 
+  // Persist the executable behind version-manager symlinks/junctions, rather
+  // than a temporary shell-specific path that can disappear after logout.
+  const runtime = fs.realpathSync(runtimeInput);
   const scriptDir = path.dirname(scriptPath);
   const identity = mutexName || name;
   const artifactsDir = getReservedShortcutDir(identity, scriptPath);
@@ -531,6 +534,26 @@ function createWindowsShortcut(
   iconIcoPath: string | undefined,
   runtime: string,
 ): string {
+  // Explorer does not inherit the terminal's PATH. Capture existing tool
+  // directories while the terminal environment is available, resolving any
+  // version-manager junctions without knowing their installation layout.
+  const toolDirs = new Set<string>();
+  const seen = new Set<string>();
+  for (const entry of [path.dirname(runtime), ...(process.env.PATH || "").split(path.delimiter)]) {
+    if (!entry || !path.isAbsolute(entry)) continue;
+    try {
+      const resolved = fs.realpathSync(entry);
+      if (!fs.statSync(resolved).isDirectory()) continue;
+      const key = resolved.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      toolDirs.add(resolved);
+    } catch {
+      // Ignore stale or inaccessible PATH entries.
+    }
+  }
+  const toolPath = [...toolDirs].join(path.delimiter);
+
   const notifyScript = writeWindowsNotificationScript(
     name,
     MISSING_SCRIPT_MESSAGE,
@@ -546,6 +569,9 @@ function createWindowsShortcut(
     `  shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""${vbsQuote(notifyScript.windowsPath)}""", 0, True`,
     `  WScript.Quit 1`,
     `End If`,
+    `Set env = shell.Environment("Process")`,
+    `env("PATH") = "${vbsQuote(toolPath)};" & env("PATH")`,
+    `shell.CurrentDirectory = "${vbsQuote(scriptDir)}"`,
     `shell.Run """${vbsQuote(runtime)}"" ""${vbsQuote(scriptPath)}""", 0, False`,
   ].join("\r\n");
   fs.writeFileSync(vbsPath, vbsContent, "utf8");
