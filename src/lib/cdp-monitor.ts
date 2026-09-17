@@ -65,10 +65,11 @@ export class CDPMonitor {
   private pendingCommands: Map<number, PendingCommand> = new Map();
   private nextId = 1;
   /**
-   * When true the close handler must not reject pending commands or
-   * fire the user-facing close callback — a retry is in progress.
+   * Suppress the user-facing close callback while connecting or retrying.
+   * Pending commands must still reject when their connection closes.
    */
   private _retrying = false;
+  private disconnectRequested = false;
   private readonly pageCreatedListeners = new Set<(target: TargetInfo) => void>();
   private readonly pageDestroyedListeners = new Set<(targetId: string) => void>();
 
@@ -81,15 +82,18 @@ export class CDPMonitor {
     browserProcess: ChildProcess,
     { timeout = 15000, profileDir }: CDPConnectOptions = {},
   ): Promise<void> {
+    this.disconnectRequested = false;
     let wsUrl = await this._parseWsUrl(browserProcess, timeout, profileDir);
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      if (this.disconnectRequested) throw new Error("Browser disconnected");
       try {
         await this._connectWebSocket(wsUrl);
         await this._enableTargetDiscovery();
         return;
       } catch (err) {
         this._teardownWs();
+        if (this.disconnectRequested) throw err;
 
         const message = err instanceof Error ? err.message : String(err);
         const isDisconnect =
@@ -150,6 +154,7 @@ export class CDPMonitor {
    * Cleanly disconnect from the CDP WebSocket.
    */
   async disconnect(): Promise<void> {
+    this.disconnectRequested = true;
     this.closeCallback = null;
     this._teardownWs();
   }
@@ -157,8 +162,13 @@ export class CDPMonitor {
   // ── Internal Methods ─────────────────────────────────────────────
 
   private _teardownWs(): void {
+    this.connected = false;
+    this._rejectPendingCommands();
     if (this.ws) {
       this.ws.removeAllListeners();
+      // Closing can emit an asynchronous error after the normal handlers
+      // have been detached. Pending requests have already been rejected.
+      this.ws.on("error", () => {});
       try {
         this.ws.close();
       } catch {
@@ -166,7 +176,12 @@ export class CDPMonitor {
       }
       this.ws = null;
     }
-    this.connected = false;
+  }
+
+  private _rejectPendingCommands(): void {
+    for (const { reject } of this.pendingCommands.values()) {
+      reject(new Error("Browser disconnected"));
+    }
     this.pendingCommands.clear();
   }
 
@@ -264,6 +279,11 @@ export class CDPMonitor {
       const ws = new WebSocket(wsUrl, { perMessageDeflate: false });
 
       ws.once("open", () => {
+        if (this.disconnectRequested) {
+          ws.close();
+          reject(new Error("Browser disconnected"));
+          return;
+        }
         this.ws = ws;
         this.connected = true;
         this._setupMessageHandler(ws);
@@ -310,10 +330,7 @@ export class CDPMonitor {
     ws.on("close", () => {
       this.connected = false;
 
-      for (const [, { reject }] of this.pendingCommands) {
-        reject(new Error("Browser disconnected"));
-      }
-      this.pendingCommands.clear();
+      this._rejectPendingCommands();
 
       if (!this._retrying) {
         this._notifyClose();

@@ -21,6 +21,27 @@ import {
 } from "./validation.js";
 import type { LaunchMode, RuntimeCommand, RuntimeWindow } from "./types.js";
 
+interface CleanupStep {
+  name: string;
+  run: () => unknown | Promise<unknown>;
+}
+
+/** Finish every independent cleanup step, even when an earlier one fails. */
+async function runCleanupSteps(steps: CleanupStep[]): Promise<Error[]> {
+  const errors: Error[] = [];
+  for (const step of steps) {
+    try {
+      await step.run();
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      const error = new Error(`${step.name}: ${detail}`);
+      errors.push(error);
+      console.error(`Cleanup failed (${error.message})`);
+    }
+  }
+  return errors;
+}
+
 interface RuntimeHooks {
   onReady?: () => void;
   onClose?: () => Promise<void> | void;
@@ -658,43 +679,42 @@ export async function runLaunchRuntime(input: LaunchRuntimeInput): Promise<void>
     if (isShuttingDown) return;
     isShuttingDown = true;
 
-    runtimeState.setStatus("shutting-down");
     console.log(`Shutting down ${name}...`);
-
-    for (const session of sessions.values()) {
-      await session.monitor.disconnect();
-      if (session.browserProcess.pid) {
-        try {
+    const errors = await runCleanupSteps([
+      { name: "record shutdown", run: () => runtimeState.setStatus("shutting-down") },
+      ...[...sessions.values()].flatMap((session) => [
+        { name: "disconnect browser", run: () => session.monitor.disconnect() },
+        { name: "stop browser", run: async () => {
+          const pid = session.browserProcess.pid;
+          if (!pid) return;
           if (process.platform === "win32") {
-            await processManager.execCmd(`taskkill /PID ${session.browserProcess.pid} /T /F`);
+            // taskkill may report an error if the browser already exited.
+            await processManager.execCmd(`taskkill /PID ${pid} /T /F`);
           } else {
-            process.kill(-session.browserProcess.pid, "SIGTERM");
+            try { process.kill(-pid, "SIGTERM"); }
+            catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+            }
           }
-        } catch {
-          // Ignore already-dead browser process.
-        }
-      }
-    }
-
-    await processManager.stopAll();
-    if (instanceServer) {
-      try {
-        await instanceServer.close();
-      } catch {
-        // Ignore IPC teardown errors.
-      }
-      instanceServer = null;
-    }
-    singleInstance.release();
-
-    if (onClose) {
-      await onClose();
-    }
-
-    runtimeState.setStatus("stopped");
-
+        } },
+      ]),
+      { name: "stop commands", run: () => processManager.stopAll() },
+      { name: "close instance server", run: async () => {
+        const server = instanceServer;
+        instanceServer = null;
+        await server?.close();
+      } },
+      { name: "release instance lock", run: () => singleInstance.release() },
+      { name: "onClose callback", run: () => onClose?.() },
+    ]);
+    const stateErrors = await runCleanupSteps([
+      { name: "record shutdown result", run: () => runtimeState.setStatus(
+        errors.length ? "failed" : "stopped",
+        errors.length ? errors.map((error) => error.message).join("; ") : undefined,
+      ) },
+    ]);
     await new Promise<void>((r) => setTimeout(r, 300));
-    process.exit(0);
+    process.exit(errors.length || stateErrors.length ? 1 : 0);
   }
 
   process.on("unhandledRejection", (reason) => {
@@ -926,22 +946,32 @@ async function runtimeServiceMode(input: {
   const shutdown = async (reason = "explicit-stop"): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
-    runtimeState.setStatus("shutting-down", undefined, reason);
-    runtimeState.setCommands(
-      commands.map((command) => ({
-        identityKey: command.identityKey,
-        displayLabel: command.displayLabel,
-        state: "stopped",
-      })),
-    );
-    await processManager.stopAll();
-    if (instanceServer) {
-      await instanceServer.close();
-      instanceServer = null;
-    }
-    singleInstance.release();
-    if (onClose) await onClose();
-    runtimeState.setStatus("stopped", undefined, reason);
+    const errors = await runCleanupSteps([
+      { name: "record shutdown", run: () => runtimeState.setStatus("shutting-down", undefined, reason) },
+      { name: "record stopped commands", run: () => runtimeState.setCommands(
+        commands.map((command) => ({
+          identityKey: command.identityKey,
+          displayLabel: command.displayLabel,
+          state: "stopped",
+        })),
+      ) },
+      { name: "stop commands", run: () => processManager.stopAll() },
+      { name: "close instance server", run: async () => {
+        const server = instanceServer;
+        instanceServer = null;
+        await server?.close();
+      } },
+      { name: "release instance lock", run: () => singleInstance.release() },
+      { name: "onClose callback", run: () => onClose?.() },
+    ]);
+    const stateErrors = await runCleanupSteps([
+      { name: "record shutdown result", run: () => runtimeState.setStatus(
+        errors.length ? "failed" : "stopped",
+        errors.length ? errors.map((error) => error.message).join("; ") : undefined,
+        reason,
+      ) },
+    ]);
+    if (errors.length || stateErrors.length) process.exitCode = 1;
   };
 
   process.on("SIGINT", () => {

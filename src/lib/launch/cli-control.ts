@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { sendInstanceRequest } from "../instance-ipc.js";
+import { waitForDashboardChild } from "./dashboard-child.js";
 import {
   listRuntimeStateFiles,
   readRuntimeState,
@@ -75,13 +76,7 @@ export async function maybeHandleControlCLI(argv: string[]): Promise<boolean> {
       env: process.env,
     });
 
-    await new Promise<void>((resolve, reject) => {
-      child.on("error", reject);
-      child.on("exit", (code) => {
-        if (code === 0 || code === null) resolve();
-        else reject(new Error(`Dashboard exited with code ${code}`));
-      });
-    });
+    await waitForDashboardChild(child);
     return true;
   }
 
