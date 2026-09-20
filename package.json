@@ -1,6 +1,6 @@
 {
   "name": "@gitcodepublic/runapp",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Launch applications with window monitoring and graceful shutdown",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

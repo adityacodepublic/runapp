@@ -8,6 +8,27 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { build } from 'tsup';
 
+test('shell command exit code 1 remains an exit, not a fabricated ENOENT', async () => {
+  const dir = fs.mkdtempSync(path.join(import.meta.dirname, 'shell-exit-test-'));
+  try {
+    await build({entry:['src/lib/process-manager.ts'],outDir:dir,config:false,dts:false,splitting:false,format:['esm'],silent:true});
+    const {ProcessManager} = await import(pathToFileURL(path.join(dir,'process-manager.js')).href);
+    const manager = new ProcessManager();
+    const child = manager.start({identityKey:'exit-test',displayLabel:'exit-test',logKey:'exit-test',
+      command:'echo started && exit 1',path:dir});
+    const errors = [];
+    const exits = [];
+    let output = '';
+    child.on('error',error => errors.push(error));
+    child.on('exit',code => exits.push(code));
+    child.stdout.on('data',data => output += data);
+    await new Promise(resolve => child.once('close',resolve));
+    assert.match(output,/started/);
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(exits,[1]);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
 test('dashboard analyzes and launches apps with only the active runtime available', async () => {
   const dir = fs.mkdtempSync(path.join(import.meta.dirname, 'dashboard-test-'));
   let server;
@@ -40,7 +61,7 @@ test('dashboard analyzes and launches apps with only the active runtime availabl
     assert.equal(analysis.commands[0].command, `${process.versions.bun ? 'bun' : 'npm'} run dev`);
     const scriptPath = path.join(project, 'fixture.mjs');
     const result = path.join(project, 'result.json');
-    fs.writeFileSync(scriptPath, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(result)}, JSON.stringify({runtime:process.execPath,cwd:process.cwd()}));`);
+    fs.writeFileSync(scriptPath, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(result + '.tmp')}, JSON.stringify({runtime:process.execPath,cwd:process.cwd()})); fs.renameSync(${JSON.stringify(result + '.tmp')}, ${JSON.stringify(result)});`);
     const launched = await post('/api/actions/launch-app', {scriptPath});
     assert.equal(launched.status, 200);
     assert.ok((await launched.json()).pid);

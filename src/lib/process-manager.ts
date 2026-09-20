@@ -1,5 +1,5 @@
-import { exec } from "node:child_process";
-import spawn from "cross-spawn";
+import { exec, spawn } from "node:child_process";
+import crossSpawn from "cross-spawn";
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -242,7 +242,7 @@ export class ProcessManager {
 
     const child =
       config.cmd !== undefined
-        ? spawn(config.cmd, config.args, opts)
+        ? crossSpawn(config.cmd, config.args, opts)
         : spawn(config.command, opts);
 
     child.once("error", (err) => {
