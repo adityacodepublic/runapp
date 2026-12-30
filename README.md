@@ -4,7 +4,11 @@ Turn small web projects and scripts into **desktop shortcuts and registered apps
 
 `runapp` (`@gitcodepublic/runapp`) reuses a Chromium-based browser already installed on your system, starts your commands, opens a clean window with its own profile, and stops everything when you close it. Use it through the **SDK** (`launchApp`), **Dashboard** (`runapp dashboard`), or **CLI** (`runapp list | status | stop`).
 
-[![Watch the runapp walkthrough (1:15)](https://adityacodepublic.github.io/runapp/poster.jpg)](https://adityacodepublic.github.io/runapp/)
+
+
+https://github.com/user-attachments/assets/87b975c7-b067-4b26-93d5-eb6a98ee6fac
+
+
 
 Walkthrough & overview: [adityacodepublic.github.io/runapp](https://adityacodepublic.github.io/runapp/)
 
