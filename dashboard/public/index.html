@@ -360,6 +360,50 @@
       </div>
     </div>
 
+    <!-- Cross-Platform Filesystem Picker Modal -->
+    <div id="fs-picker-modal" class="modal-overlay" style="display: none;">
+      <div class="modal-container fs-picker-container" role="dialog" aria-modal="true" aria-labelledby="fs-picker-title">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <span class="modal-title" id="fs-picker-title">Select Folder</span>
+            <span class="modal-subtitle" id="fs-picker-subtitle">Browse local filesystem</span>
+          </div>
+          <button type="button" class="modal-close-btn" id="btn-close-fs-picker" title="Close">×</button>
+        </div>
+
+        <div class="modal-body fs-picker-body">
+          <div class="fs-picker-toolbar">
+            <button type="button" id="fs-picker-up" class="btn btn-secondary btn-sm" title="Go to parent directory">↑ UP</button>
+            <button type="button" id="fs-picker-home" class="btn btn-secondary btn-sm" title="Go to home directory">HOME</button>
+            <div id="fs-picker-roots" class="fs-picker-roots"></div>
+            <label class="fs-picker-hidden-toggle" title="Show dotfiles and hidden folders">
+              <input type="checkbox" id="fs-picker-hidden">
+              <span>HIDDEN</span>
+            </label>
+          </div>
+
+          <div class="fs-picker-path-row">
+            <input type="text" id="fs-picker-path-input" placeholder="Paste or type a folder path..." spellcheck="false" autocomplete="off">
+            <button type="button" id="fs-picker-go" class="btn btn-secondary btn-sm">[GO]</button>
+          </div>
+
+          <div class="fs-picker-filter-row">
+            <input type="text" id="fs-picker-filter" placeholder="FILTER ENTRIES..." spellcheck="false" autocomplete="off">
+          </div>
+
+          <div id="fs-picker-list" class="fs-picker-list" role="listbox"></div>
+        </div>
+
+        <div class="modal-footer fs-picker-footer">
+          <code id="fs-picker-selection" class="fs-picker-selection">-</code>
+          <div class="fs-picker-footer-actions">
+            <button type="button" id="btn-cancel-fs-picker" class="btn btn-ghost btn-sm">[CANCEL]</button>
+            <button type="button" id="btn-confirm-fs-picker" class="btn btn-primary btn-sm">[SELECT FOLDER]</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Technical Minimal Toast Notification -->
     <div id="toast-container" class="toast-container"></div>
   </div>

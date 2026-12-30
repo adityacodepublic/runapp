@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>runapp — Turn small projects into desktop shortcuts</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Doto:wght@600;800&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23060607'/><circle cx='16' cy='16' r='6' fill='%23d71921'/></svg>" />
+  <style>
+    :root {
+      --bg-canvas: #060607;
+      --bg-surface: #0e0e10;
+      --bg-surface-raised: #161619;
+      --bg-nav: rgba(6, 6, 7, 0.84);
+      --border-subtle: rgba(255, 255, 255, 0.09);
+      --border-visible: rgba(255, 255, 255, 0.18);
+      --border-active: rgba(255, 255, 255, 0.48);
+      --ink-display: #ffffff;
+      --ink-primary: #ededed;
+      --ink-secondary: rgba(255, 255, 255, 0.66);
+      --ink-tertiary: rgba(255, 255, 255, 0.44);
+      --dot-pattern: rgba(255, 255, 255, 0.06);
+      --signal-red: #d71921;
+      --signal-red-subtle: rgba(215, 25, 33, 0.14);
+      --signal-green: #4a9e5c;
+      --code-kw: #ff6b6b;
+      --code-str: #7ee08f;
+      --code-prop: #d8b46e;
+      --code-cm: rgba(255, 255, 255, 0.4);
+      --shadow-lg: 0 24px 80px rgba(0, 0, 0, 0.58);
+      --font-display: "Doto", "Space Mono", monospace;
+      --font-ui: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "Space Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    [data-theme="light"] {
+      --bg-canvas: #f4f1ea;
+      --bg-surface: #fcfbf8;
+      --bg-surface-raised: #ede8df;
+      --bg-nav: rgba(244, 241, 234, 0.88);
+      --border-subtle: rgba(45, 38, 30, 0.10);
+      --border-visible: rgba(45, 38, 30, 0.20);
+      --border-active: rgba(45, 38, 30, 0.48);
+      --ink-display: #1f1c19;
+      --ink-primary: #332f2b;
+      --ink-secondary: rgba(45, 38, 30, 0.72);
+      --ink-tertiary: rgba(45, 38, 30, 0.50);
+      --dot-pattern: rgba(60, 50, 35, 0.065);
+      --signal-red: #c95a32;
+      --signal-red-subtle: rgba(201, 90, 50, 0.12);
+      --signal-green: #367948;
+      --code-kw: #b83a2d;
+      --code-str: #256f3d;
+      --code-prop: #8a6116;
+      --code-cm: rgba(45, 38, 30, 0.46);
+      --shadow-lg: 0 20px 60px rgba(45, 38, 30, 0.10);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background-color: var(--bg-canvas);
+      background-image: radial-gradient(var(--dot-pattern) 1px, transparent 1px);
+      background-size: 24px 24px;
+      color: var(--ink-primary);
+      font-family: var(--font-ui);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    code, pre { font-family: var(--font-mono); }
+
+    .container {
+      width: 100%;
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Top Nav */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--bg-nav);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .nav-inner {
+      height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: 19px;
+      letter-spacing: 0.14em;
+      color: var(--ink-display);
+    }
+    .dots { display: flex; gap: 5px; }
+    .dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-tertiary); }
+    .dots span.red { background: var(--signal-red); box-shadow: 0 0 10px var(--signal-red-subtle); }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      color: var(--ink-secondary);
+    }
+    .nav-links a:hover { color: var(--ink-display); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      padding: 9px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--border-visible);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.15s;
+    }
+    .btn:hover { border-color: var(--border-active); background: var(--bg-surface-raised); }
+    .btn-primary {
+      background: var(--ink-display);
+      color: var(--bg-canvas);
+      border-color: var(--ink-display);
+      font-weight: 700;
+    }
+    .btn-primary:hover { opacity: 0.9; background: var(--ink-display); transform: translateY(-1px); }
+    .btn-sm { padding: 6px 12px; font-size: 11px; }
+
+    /* Hero */
+    .hero {
+      padding: 80px 0 60px;
+      text-align: center;
+    }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.22em;
+      color: var(--signal-red);
+      margin-bottom: 18px;
+    }
+    .hero h1 {
+      font-family: var(--font-display);
+      font-size: clamp(54px, 10vw, 104px);
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      line-height: 0.98;
+      color: var(--ink-display);
+      margin-bottom: 22px;
+    }
+    .hero-sub {
+      font-size: clamp(20px, 3vw, 27px);
+      font-weight: 500;
+      color: var(--ink-display);
+      max-width: 720px;
+      margin: 0 auto 12px;
+      line-height: 1.32;
+    }
+    .hero-desc {
+      font-size: 16px;
+      color: var(--ink-secondary);
+      max-width: 700px;
+      margin: 0 auto 32px;
+    }
+    .hero-actions {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 44px;
+    }
+    .cmd-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 10px 8px 16px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-visible);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--ink-primary);
+    }
+    .cmd-pill .ps { color: var(--signal-red); font-weight: 700; }
+    .cmd-copy {
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface-raised);
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.08em;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .cmd-copy:hover { color: var(--ink-display); border-color: var(--border-active); }
+
+    /* Three Pillars */
+    .pillars {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      text-align: left;
+    }
+    .pillar {
+      display: block;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 18px 20px;
+      transition: border-color 0.16s, transform 0.16s, background 0.16s;
+    }
+    .pillar:hover {
+      border-color: var(--border-visible);
+      background: var(--bg-surface-raised);
+      transform: translateY(-2px);
+    }
+    .pillar-k {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      color: var(--signal-red);
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .pillar-k .dur { color: var(--ink-tertiary); }
+    .pillar h3 { font-size: 17.5px; color: var(--ink-display); margin-bottom: 4px; }
+    .pillar p { font-size: 13.5px; color: var(--ink-secondary); line-height: 1.45; }
+
+    /* Sections */
+    section.block { padding: 64px 0; border-top: 1px solid var(--border-subtle); }
+    .sec-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+    .sec-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.18em;
+      color: var(--signal-red);
+      margin-bottom: 6px;
+    }
+    .sec-head h2 {
+      font-size: clamp(24px, 3.2vw, 32px);
+      color: var(--ink-display);
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+    .sec-head p {
+      max-width: 400px;
+      font-size: 14px;
+      color: var(--ink-secondary);
+    }
+
+    /* Walkthroughs */
+    .video-tabs {
+      display: inline-flex;
+      padding: 4px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      margin-bottom: 18px;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .vtab {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      letter-spacing: 0.08em;
+      padding: 8px 16px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .vtab:hover { color: var(--ink-display); }
+    .vtab.active {
+      background: var(--ink-display);
+      color: var(--bg-canvas);
+      font-weight: 700;
+    }
+    .vtab .dot-tag {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--signal-red);
+    }
+    .vtab span.t { opacity: 0.65; }
+    .theater {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-visible);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: var(--shadow-lg);
+    }
+    .theater-head {
+      padding: 12px 18px;
+      background: var(--bg-surface-raised);
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-display);
+      font-weight: 700;
+    }
+    .video-wrap {
+      background: #060607;
+      aspect-ratio: 16 / 9;
+    }
+    .video-wrap video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #060607;
+    }
+
+    /* Lifecycle */
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+    }
+    .flow-step {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .flow-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--signal-red);
+      letter-spacing: 0.14em;
+      margin-bottom: 8px;
+    }
+    .flow-step h3 { font-size: 16px; color: var(--ink-display); margin-bottom: 5px; }
+    .flow-step p { font-size: 13.5px; color: var(--ink-secondary); }
+
+    /* Setup */
+    .setup-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+    .setup-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: 270px 1fr;
+    }
+    .setup-head {
+      padding: 20px;
+      background: var(--bg-surface-raised);
+      border-right: 1px solid var(--border-subtle);
+    }
+    .setup-head .lbl {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: var(--ink-display);
+      display: block;
+      margin-bottom: 8px;
+    }
+    .setup-head p {
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+      line-height: 1.5;
+    }
+    .setup-body {
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+    }
+    .codewrap {
+      position: relative;
+      width: 100%;
+    }
+    .codebox {
+      width: 100%;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 14px 68px 14px 16px;
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--ink-primary);
+    }
+    .code-copy {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+    }
+    .codebox .kw { color: var(--code-kw); }
+    .codebox .str { color: var(--code-str); }
+    .codebox .prop { color: var(--code-prop); }
+    .codebox .cm { color: var(--code-cm); font-style: italic; }
+
+    /* Browsers & Shortcuts */
+    .browsers {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 9px;
+      margin-bottom: 22px;
+    }
+    .bchip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-primary);
+    }
+    .bchip i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--signal-green);
+      display: block;
+    }
+    .table-wrap {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { padding: 13px 18px; text-align: left; border-bottom: 1px solid var(--border-subtle); }
+    tr:last-child td { border-bottom: none; }
+    th {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      color: var(--ink-tertiary);
+      background: var(--bg-surface-raised);
+    }
+    td code { font-size: 12px; color: var(--ink-primary); }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border-subtle);
+      padding: 24px 0 36px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-tertiary);
+    }
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    @media (max-width: 900px) {
+      .pillars { grid-template-columns: 1fr; }
+      .setup-card { grid-template-columns: 1fr; }
+      .setup-head { border-right: none; border-bottom: 1px solid var(--border-subtle); }
+      .flow { grid-template-columns: repeat(2, 1fr); }
+      .nav-links { display: none; }
+    }
+    @media (max-width: 560px) {
+      .flow { grid-template-columns: 1fr; }
+      .hero { padding: 56px 0 40px; }
+      section.block { padding: 48px 0; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <span class="dots"><span class="red"></span><span></span><span></span></span>
+        <span>RUNAPP</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#videos">VIDEOS</a>
+        <a href="#setup">SETUP</a>
+        <a href="#browsers">BROWSERS</a>
+      </nav>
+      <button type="button" class="btn btn-sm" id="theme-toggle" aria-label="Toggle theme">☀ LIGHT</button>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">NO ELECTRON · NO BUNDLED CHROMIUM</div>
+        <h1>RUNAPP</h1>
+        <p class="hero-sub">Turn small projects into desktop shortcuts.</p>
+        <p class="hero-desc">
+          Register any web project or script as an app — launches in a clean window using your installed browser, with no Electron or Chromium bundled.
+        </p>
+
+        <div class="hero-actions">
+          <a href="#videos" class="btn btn-primary">▶ WATCH VIDEOS</a>
+          <div class="cmd-pill">
+            <span><span class="ps">$</span> <code>npx @gitcodepublic/runapp dashboard</code></span>
+            <button type="button" class="cmd-copy" data-copy="npx @gitcodepublic/runapp dashboard">COPY</button>
+          </div>
+        </div>
+
+        <div class="pillars">
+          <a href="#videos" class="pillar" data-seek="3.4">
+            <div class="pillar-k"><span>01 // SDK</span><span class="dur">0:03</span></div>
+            <h3>launchApp()</h3>
+            <p>One small JS file for services, readiness checks, window mode, and shortcuts.</p>
+          </a>
+          <a href="#videos" class="pillar" data-seek="22.8">
+            <div class="pillar-k"><span>02 // DASHBOARD</span><span class="dur">0:23</span></div>
+            <h3>Visual Builder</h3>
+            <p>Auto-detect <code>package.json</code> projects, register shortcuts, and monitor live instances.</p>
+          </a>
+          <a href="#videos" class="pillar" data-seek="63.0">
+            <div class="pillar-k"><span>03 // CLI</span><span class="dur">1:03</span></div>
+            <h3>runapp</h3>
+            <p>Launch the dashboard, inspect active apps, and stop process trees from the shell.</p>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="videos">
+      <div class="container">
+        <div class="sec-head">
+          <div>
+            <div class="sec-eyebrow">// WALKTHROUGH</div>
+            <h2>Full walkthrough</h2>
+          </div>
+          <p>One video covering the SDK, Dashboard, and CLI. Jump to any section below.</p>
+        </div>
+
+        <div class="video-tabs" role="group" aria-label="Video chapters">
+          <button type="button" class="vtab active" data-seek="3.4"><span class="dot-tag"></span>01 SDK <span class="t">0:03</span></button>
+          <button type="button" class="vtab" data-seek="22.8"><span class="dot-tag"></span>02 DASHBOARD <span class="t">0:23</span></button>
+          <button type="button" class="vtab" data-seek="63.0"><span class="dot-tag"></span>03 CLI <span class="t">1:03</span></button>
+        </div>
+
+        <div class="theater">
+          <div class="theater-head" id="theater-title">runapp walkthrough — 1:15</div>
+          <div class="video-wrap">
+            <video id="demo-video" controls preload="metadata" poster="./poster.jpg">
+              <source src="./demo.mp4" type="video/mp4" />
+            </video>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="container">
+        <div class="sec-head">
+          <div>
+            <div class="sec-eyebrow">// LIFECYCLE</div>
+            <h2>How it works</h2>
+          </div>
+        </div>
+
+        <div class="flow">
+          <div class="flow-step">
+            <div class="flow-num">01</div>
+            <h3>Boot services</h3>
+            <p>Runs commands in order, skipping any service whose port is already listening.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">02</div>
+            <h3>Wait until ready</h3>
+            <p>Polls each <code>portCheck</code> URL before launching the next command or window.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">03</div>
+            <h3>Open system browser</h3>
+            <p>Launches a chromeless <code>--app</code> window with an installed Chromium browser.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">04</div>
+            <h3>Clean up on close</h3>
+            <p>Detects when the window closes and stops the entire backend process tree.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="setup">
+      <div class="container">
+        <div class="sec-head">
+          <div>
+            <div class="sec-eyebrow">// SETUP</div>
+            <h2>Pick your workflow</h2>
+          </div>
+        </div>
+
+        <div class="setup-grid">
+          <article class="setup-card">
+            <div class="setup-head">
+              <span class="lbl">01 // SCRIPT SDK</span>
+              <p>Install in your project, add <code>app.mjs</code>, and register shortcuts once.</p>
+            </div>
+            <div class="setup-body">
+              <div class="codewrap">
+                <button type="button" class="cmd-copy code-copy" data-copy-target="code-sdk">COPY</button>
+                <pre class="codebox"><code id="code-sdk"><span class="cm"># Install (Node or Bun)</span>
+npm install @gitcodepublic/runapp
+
+<span class="cm"># app.mjs</span>
+<span class="kw">import</span> { launchApp } <span class="kw">from</span> <span class="str">"@gitcodepublic/runapp"</span>;
+<span class="kw">await</span> launchApp({
+  <span class="prop">name</span>: <span class="str">"NotesApp"</span>,
+  <span class="prop">browser</span>: { <span class="prop">windows</span>: [<span class="str">"http://localhost:3000"</span>] },
+  <span class="prop">commands</span>: [{
+    <span class="prop">command</span>: <span class="str">"pnpm dev"</span>,
+    <span class="prop">portCheck</span>: { <span class="prop">url</span>: <span class="str">"http://localhost:3000"</span> },
+  }],
+});
+
+<span class="cm"># Add Desktop + Start Menu shortcut</span>
+node app.mjs --create-app --register-app</code></pre>
+              </div>
+            </div>
+          </article>
+
+          <article class="setup-card">
+            <div class="setup-head">
+              <span class="lbl">02 // DASHBOARD</span>
+              <p>Visual builder with cross-platform folder/icon picker and <code>package.json</code> auto-detection.</p>
+            </div>
+            <div class="setup-body">
+              <div class="codewrap">
+                <button type="button" class="cmd-copy code-copy" data-copy-target="code-dash">COPY</button>
+                <pre class="codebox"><code id="code-dash"><span class="cm"># Launch immediately</span>
+npx @gitcodepublic/runapp dashboard
+
+<span class="cm"># Pin Dashboard to Desktop &amp; System Search</span>
+runapp dashboard --create-app --register-app
+
+<span class="cm"># Or run headless web UI only (http://127.0.0.1:4188)</span>
+runapp dashboard --headless</code></pre>
+              </div>
+            </div>
+          </article>
+
+          <article class="setup-card">
+            <div class="setup-head">
+              <span class="lbl">03 // CLI</span>
+              <p>Install globally to inspect or stop running launchers from any terminal.</p>
+            </div>
+            <div class="setup-body">
+              <div class="codewrap">
+                <button type="button" class="cmd-copy code-copy" data-copy-target="code-cli">COPY</button>
+                <pre class="codebox"><code id="code-cli">npm install -g @gitcodepublic/runapp
+
+runapp list [--json]
+runapp status NotesApp [--json]
+runapp stop NotesApp</code></pre>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="browsers">
+      <div class="container">
+        <div class="sec-head">
+          <div>
+            <div class="sec-eyebrow">// COMPATIBILITY</div>
+            <h2>Supported browsers &amp; shortcuts</h2>
+          </div>
+          <p>Auto-detects installed browsers and creates no-terminal shortcuts per OS.</p>
+        </div>
+
+        <div class="browsers">
+          <span class="bchip"><i></i>Helium</span>
+          <span class="bchip"><i></i>Chrome</span>
+          <span class="bchip"><i></i>Edge</span>
+          <span class="bchip"><i></i>Brave</span>
+          <span class="bchip"><i></i>Vivaldi</span>
+          <span class="bchip"><i></i>Opera</span>
+          <span class="bchip"><i></i>Opera GX</span>
+          <span class="bchip"><i></i>Chromium</span>
+          <span class="bchip"><i></i>Ungoogled Chromium</span>
+          <span class="bchip"><i></i>Arc</span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>SHORTCUT</th>
+                <th>WINDOWS / WSL</th>
+                <th>MACOS</th>
+                <th>LINUX</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Desktop</strong> (<code>--create-app</code>)</td>
+                <td><code>Desktop\&lt;Name&gt;.lnk</code></td>
+                <td><code>~/Desktop/&lt;Name&gt;.app</code></td>
+                <td><code>~/Desktop/&lt;Name&gt;.desktop</code></td>
+              </tr>
+              <tr>
+                <td><strong>System Search</strong> (<code>--register-app</code>)</td>
+                <td>Start Menu Programs</td>
+                <td><code>~/Applications/&lt;Name&gt;.app</code></td>
+                <td><code>~/.local/share/applications/</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong style="color: var(--ink-display);">@gitcodepublic/runapp</strong></span>
+      <span>MIT License</span>
+    </div>
+  </footer>
+
+  <script>
+    const video = document.getElementById("demo-video");
+    const chapterBtns = Array.from(document.querySelectorAll(".vtab[data-seek]"));
+
+    function highlightChapter(sec) {
+      let activeIdx = 0;
+      if (sec >= 63.0) activeIdx = 2;
+      else if (sec >= 22.8) activeIdx = 1;
+      chapterBtns.forEach((b, i) => b.classList.toggle("active", i === activeIdx));
+    }
+
+    document.querySelectorAll("[data-seek]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const t = parseFloat(el.dataset.seek);
+        if (!video || Number.isNaN(t)) return;
+        video.currentTime = t;
+        highlightChapter(t);
+        video.play().catch(() => {});
+      });
+    });
+
+    video?.addEventListener("timeupdate", () => highlightChapter(video.currentTime));
+
+    const themeBtn = document.getElementById("theme-toggle");
+    function setTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      try { localStorage.setItem("runapp-home-theme", theme); } catch {}
+      themeBtn.textContent = theme === "light" ? "● DARK" : "☀ LIGHT";
+    }
+    try {
+      const saved = localStorage.getItem("runapp-home-theme");
+      if (saved === "light" || saved === "dark") setTheme(saved);
+    } catch {}
+    themeBtn.addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      setTheme(cur === "light" ? "dark" : "light");
+    });
+
+    async function copyText(btn, text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        const prev = btn.textContent;
+        btn.textContent = "COPIED";
+        setTimeout(() => { btn.textContent = prev; }, 1200);
+      } catch {}
+    }
+
+    document.querySelectorAll("[data-copy]").forEach((btn) => {
+      btn.addEventListener("click", () => copyText(btn, btn.dataset.copy));
+    });
+    document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const el = document.getElementById(btn.dataset.copyTarget);
+        if (el) copyText(btn, el.textContent);
+      });
+    });
+  </script>
+</body>
+</html>

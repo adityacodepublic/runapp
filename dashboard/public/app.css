@@ -1796,3 +1796,197 @@ a.command-code:hover {
   padding-top: 0.4rem;
   flex-wrap: wrap;
 }
+
+/* Cross-Platform Filesystem Picker Modal */
+.fs-picker-container {
+  max-width: 680px;
+}
+
+.fs-picker-body {
+  gap: 0.6rem;
+}
+
+.fs-picker-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.fs-picker-roots {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.fs-root-btn {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 0.3rem 0.55rem;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.fs-root-btn:hover,
+.fs-root-btn.active {
+  border-color: var(--border-active);
+  color: var(--ink-display);
+  background: var(--bg-surface-raised);
+}
+
+.fs-picker-hidden-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--ink-tertiary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.fs-picker-hidden-toggle input {
+  accent-color: var(--signal-red);
+}
+
+.fs-picker-path-row {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.fs-picker-path-row input,
+.fs-picker-filter-row input {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  outline: none;
+}
+
+.fs-picker-path-row input:focus,
+.fs-picker-filter-row input:focus {
+  border-color: var(--border-active);
+}
+
+.fs-picker-list {
+  height: 310px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-input);
+  background: var(--bg-canvas);
+  padding: 0.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fs-entry {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.48rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fs-entry:hover {
+  background: var(--bg-surface-raised);
+  border-color: var(--border-subtle);
+}
+
+.fs-entry.selected {
+  background: var(--signal-red-subtle);
+  border-color: var(--signal-red);
+  color: var(--ink-display);
+}
+
+.fs-entry-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  color: var(--ink-secondary);
+}
+
+.fs-entry-thumb {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  border-radius: 3px;
+  flex-shrink: 0;
+  background: var(--bg-surface-raised);
+}
+
+.fs-entry-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fs-entry-badge {
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--signal-green);
+  color: var(--signal-green);
+  background: var(--signal-green-subtle);
+  flex-shrink: 0;
+}
+
+.fs-picker-empty {
+  padding: 2rem 1rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--ink-tertiary);
+}
+
+.fs-picker-footer {
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.fs-picker-selection {
+  flex: 1;
+  min-width: 140px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fs-picker-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.fs-picker-footer button:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}

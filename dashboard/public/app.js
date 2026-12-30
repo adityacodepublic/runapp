@@ -1101,25 +1101,232 @@ btnAddCommand?.addEventListener("click", () => {
   updateGeneratedCode();
 });
 
+// Cross-Platform Filesystem Picker Modal
+const fsPickerModal = document.getElementById("fs-picker-modal");
+const fsPickerTitle = document.getElementById("fs-picker-title");
+const fsPickerSubtitle = document.getElementById("fs-picker-subtitle");
+const btnCloseFsPicker = document.getElementById("btn-close-fs-picker");
+const btnCancelFsPicker = document.getElementById("btn-cancel-fs-picker");
+const btnConfirmFsPicker = document.getElementById("btn-confirm-fs-picker");
+const fsPickerUp = document.getElementById("fs-picker-up");
+const fsPickerHome = document.getElementById("fs-picker-home");
+const fsPickerRoots = document.getElementById("fs-picker-roots");
+const fsPickerHidden = document.getElementById("fs-picker-hidden");
+const fsPickerPathInput = document.getElementById("fs-picker-path-input");
+const fsPickerGo = document.getElementById("fs-picker-go");
+const fsPickerFilter = document.getElementById("fs-picker-filter");
+const fsPickerList = document.getElementById("fs-picker-list");
+const fsPickerSelection = document.getElementById("fs-picker-selection");
+
+const fsPickerState = {
+  mode: "folder",
+  currentPath: "",
+  parentPath: null,
+  homePath: "",
+  selectedFile: "",
+  entries: [],
+  resolve: null,
+  lastFolder: "",
+  sep: "/",
+};
+
+function renderFsPickerEntries() {
+  if (!fsPickerList) return;
+  const q = (fsPickerFilter?.value || "").trim().toLowerCase();
+  const visible = q
+    ? fsPickerState.entries.filter((e) => e.name.toLowerCase().includes(q))
+    : fsPickerState.entries;
+
+  if (visible.length === 0) {
+    fsPickerList.innerHTML = `<div class="fs-picker-empty">${q ? "No matching entries" : "Empty folder"}</div>`;
+    return;
+  }
+
+  fsPickerList.innerHTML = visible.map((entry) => {
+    const isDir = entry.type === "dir";
+    const isSelected = !isDir && fsPickerState.selectedFile === entry.path;
+    const iconHtml = isDir
+      ? `<span class="fs-entry-icon">▸</span>`
+      : `<img class="fs-entry-thumb" src="/api/icon?path=${encodeURIComponent(entry.path)}" alt="" onerror="this.style.visibility='hidden'">`;
+    const badgeHtml = isDir && entry.hasPackageJson ? `<span class="fs-entry-badge">PKG</span>` : "";
+    return `
+      <button type="button" class="fs-entry${isSelected ? " selected" : ""}" data-type="${entry.type}" data-path="${escapeHtml(entry.path)}" role="option" aria-selected="${isSelected}">
+        ${iconHtml}
+        <span class="fs-entry-name">${escapeHtml(entry.name)}</span>
+        ${badgeHtml}
+      </button>
+    `;
+  }).join("");
+
+  fsPickerList.querySelectorAll(".fs-entry").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const type = btn.dataset.type;
+      const p = btn.dataset.path;
+      if (type === "dir") {
+        loadFsPickerDir(p);
+      } else {
+        fsPickerState.selectedFile = p;
+        if (fsPickerSelection) fsPickerSelection.textContent = p;
+        if (btnConfirmFsPicker) btnConfirmFsPicker.disabled = false;
+        renderFsPickerEntries();
+      }
+    });
+    btn.addEventListener("dblclick", () => {
+      if (btn.dataset.type === "file") {
+        closeFsPicker(btn.dataset.path);
+      }
+    });
+  });
+}
+
+async function loadFsPickerDir(targetPath) {
+  if (!fsPickerList) return;
+  fsPickerList.innerHTML = `<div class="fs-picker-empty">Loading...</div>`;
+  try {
+    const params = new URLSearchParams({
+      mode: fsPickerState.mode,
+      hidden: fsPickerHidden?.checked ? "1" : "0",
+    });
+    if (targetPath) params.set("path", targetPath);
+
+    const res = await fetch(`/api/fs/list?${params.toString()}`);
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || "Cannot open folder");
+    }
+
+    fsPickerState.currentPath = data.path;
+    fsPickerState.parentPath = data.parent || null;
+    fsPickerState.homePath = data.home || "";
+    fsPickerState.entries = Array.isArray(data.entries) ? data.entries : [];
+    fsPickerState.sep = data.sep || "/";
+    fsPickerState.selectedFile = "";
+    fsPickerState.lastFolder = data.path;
+
+    if (fsPickerPathInput) fsPickerPathInput.value = data.path;
+    if (fsPickerFilter) fsPickerFilter.value = "";
+    if (fsPickerUp) fsPickerUp.disabled = !fsPickerState.parentPath;
+
+    if (fsPickerRoots && Array.isArray(data.roots)) {
+      fsPickerRoots.innerHTML = data.roots.map((r) => {
+        const active = data.path.toLowerCase().startsWith(r.toLowerCase());
+        return `<button type="button" class="fs-root-btn${active ? " active" : ""}" data-root="${escapeHtml(r)}">${escapeHtml(r)}</button>`;
+      }).join("");
+      fsPickerRoots.querySelectorAll(".fs-root-btn").forEach((b) => {
+        b.addEventListener("click", () => loadFsPickerDir(b.dataset.root));
+      });
+    }
+
+    if (fsPickerState.mode === "folder") {
+      if (fsPickerSelection) fsPickerSelection.textContent = data.path;
+      if (btnConfirmFsPicker) btnConfirmFsPicker.disabled = false;
+    } else {
+      if (fsPickerSelection) fsPickerSelection.textContent = "Select an image file...";
+      if (btnConfirmFsPicker) btnConfirmFsPicker.disabled = true;
+    }
+
+    renderFsPickerEntries();
+  } catch (err) {
+    fsPickerList.innerHTML = `<div class="fs-picker-empty">${escapeHtml(err.message)}</div>`;
+    showToast(`Browse failed: ${err.message}`, "error");
+  }
+}
+
+function closeFsPicker(result = "") {
+  if (fsPickerModal) fsPickerModal.style.display = "none";
+  const resolver = fsPickerState.resolve;
+  fsPickerState.resolve = null;
+  if (resolver) resolver(result);
+}
+
+function openFsPicker({ mode = "folder", initialPath = "" } = {}) {
+  if (!fsPickerModal) return Promise.resolve("");
+  if (fsPickerState.resolve) closeFsPicker("");
+
+  fsPickerState.mode = mode;
+  fsPickerState.selectedFile = "";
+  if (fsPickerTitle) {
+    fsPickerTitle.textContent = mode === "file" ? "Select Application Icon" : "Select Project Folder";
+  }
+  if (fsPickerSubtitle) {
+    fsPickerSubtitle.textContent = mode === "file"
+      ? "Choose a PNG, ICO, SVG, JPG, or WEBP file"
+      : "Navigate to your project folder — PKG marks package.json";
+  }
+  if (btnConfirmFsPicker) {
+    btnConfirmFsPicker.textContent = mode === "file" ? "[SELECT FILE]" : "[SELECT FOLDER]";
+  }
+
+  fsPickerModal.style.display = "flex";
+  const start = initialPath || fsPickerState.lastFolder || "";
+  loadFsPickerDir(start);
+
+  return new Promise((resolve) => {
+    fsPickerState.resolve = resolve;
+  });
+}
+
+btnCloseFsPicker?.addEventListener("click", () => closeFsPicker(""));
+btnCancelFsPicker?.addEventListener("click", () => closeFsPicker(""));
+fsPickerModal?.addEventListener("click", (e) => {
+  if (e.target === fsPickerModal) closeFsPicker("");
+});
+btnConfirmFsPicker?.addEventListener("click", () => {
+  if (fsPickerState.mode === "file") {
+    closeFsPicker(fsPickerState.selectedFile);
+  } else {
+    closeFsPicker(fsPickerState.currentPath);
+  }
+});
+fsPickerUp?.addEventListener("click", () => {
+  if (fsPickerState.parentPath) loadFsPickerDir(fsPickerState.parentPath);
+});
+fsPickerHome?.addEventListener("click", () => {
+  if (fsPickerState.homePath) loadFsPickerDir(fsPickerState.homePath);
+});
+fsPickerHidden?.addEventListener("change", () => {
+  loadFsPickerDir(fsPickerState.currentPath);
+});
+fsPickerGo?.addEventListener("click", () => {
+  const val = (fsPickerPathInput?.value || "").trim();
+  if (val) loadFsPickerDir(val);
+});
+fsPickerPathInput?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const val = (fsPickerPathInput.value || "").trim();
+    if (val) loadFsPickerDir(val);
+  }
+});
+fsPickerFilter?.addEventListener("input", renderFsPickerEntries);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && fsPickerModal?.style.display === "flex") {
+    closeFsPicker("");
+  }
+});
+
 // Project folder picker & detection
 btnBrowseFolder?.addEventListener("click", async () => {
-  try {
-    btnBrowseFolder.disabled = true;
-    btnBrowseFolder.textContent = "[WAIT...]";
-    const res = await fetch("/api/actions/pick-folder", { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Folder selection failed");
-    if (data.cancelled || !data.path) return;
+  const selected = await openFsPicker({
+    mode: "folder",
+    initialPath: genProjectPath?.value?.trim() || "",
+  });
+  if (!selected) return;
 
-    genProjectPath.value = data.path;
-    generatorState.projectPath = data.path;
+  genProjectPath.value = selected;
+  generatorState.projectPath = selected;
+  try {
+    const res = await fetch("/api/actions/analyze-project", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: selected }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Analysis failed");
     applyProjectAnalysis(data);
-    showToast(`Detected: ${data.name || "Project"}`, "success");
+    showToast(`Detected: ${data.appName || data.name || "Project"}`, "success");
   } catch (err) {
-    showToast(`Folder picker failed: ${err.message}`, "error");
-  } finally {
-    btnBrowseFolder.disabled = false;
-    btnBrowseFolder.textContent = "[BROWSE...]";
+    showToast(`Analysis failed: ${err.message}`, "error");
   }
 });
 
@@ -1194,24 +1401,20 @@ function applyProjectAnalysis(data) {
 }
 
 btnBrowseIcon?.addEventListener("click", async () => {
-  try {
-    btnBrowseIcon.disabled = true;
-    btnBrowseIcon.textContent = "[WAIT...]";
-    const res = await fetch("/api/actions/pick-icon", { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Icon pick failed");
-    if (data.cancelled || !data.path) return;
+  const currentIcon = genIcon?.value?.trim() || "";
+  const iconDir = currentIcon
+    ? currentIcon.replace(/[\\/][^\\/]+$/, "")
+    : (genProjectPath?.value?.trim() || "");
+  const selected = await openFsPicker({
+    mode: "file",
+    initialPath: iconDir,
+  });
+  if (!selected) return;
 
-    genIcon.value = data.path;
-    generatorState.icon = data.path;
-    updateGeneratedCode();
-    showToast("Icon path updated", "success");
-  } catch (err) {
-    showToast(`Icon picker failed: ${err.message}`, "error");
-  } finally {
-    btnBrowseIcon.disabled = false;
-    btnBrowseIcon.textContent = "[BROWSE...]";
-  }
+  genIcon.value = selected;
+  generatorState.icon = selected;
+  updateGeneratedCode();
+  showToast("Icon path updated", "success");
 });
 
 genIcon?.addEventListener("input", (e) => {

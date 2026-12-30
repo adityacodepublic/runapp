@@ -3,12 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import net from "node:net";
-import { spawn, exec, execFile } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
@@ -124,42 +123,95 @@ function getOSDesktopDir() {
 }
 
 
-async function pickFolderNative() {
-  if (process.platform !== "win32") return "";
-  const ps = `
-Add-Type -AssemblyName System.Windows.Forms
-$d = New-Object System.Windows.Forms.FolderBrowserDialog
-$d.Description = 'Select Project or Application Folder'
-$d.ShowNewFolderButton = $true
-if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  Write-Output $d.SelectedPath
-}
-`.trim();
-  try {
-    const { stdout } = await execAsync(`powershell -NoProfile -Command "${ps.replace(/\r?\n/g, '; ')}"`);
-    return (stdout || "").trim();
-  } catch {
-    return "";
+const DEFAULT_ICON_EXTS = new Set([".png", ".ico", ".svg", ".jpg", ".jpeg", ".webp"]);
+const WIN_SKIP_DIRS = new Set(["$recycle.bin", "system volume information", "recovery", "config.msi"]);
+
+function getFsRoots() {
+  if (process.platform === "win32") {
+    const roots = [];
+    for (let code = 65; code <= 90; code++) {
+      const root = `${String.fromCharCode(code)}:\\`;
+      try {
+        if (fs.existsSync(root)) roots.push(root);
+      } catch {
+        // skip inaccessible drive
+      }
+    }
+    return roots.length > 0 ? roots : ["C:\\"];
   }
+  return ["/"];
 }
 
-async function pickFileNative(filter = "Image Files (*.png;*.ico;*.svg;*.jpg;*.webp)|*.png;*.ico;*.svg;*.jpg;*.webp|All Files (*.*)|*.*") {
-  if (process.platform !== "win32") return "";
-  const ps = `
-Add-Type -AssemblyName System.Windows.Forms
-$d = New-Object System.Windows.Forms.OpenFileDialog
-$d.Filter = '${filter}'
-$d.Title = 'Select Application Icon'
-if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  Write-Output $d.FileName
-}
-`.trim();
-  try {
-    const { stdout } = await execAsync(`powershell -NoProfile -Command "${ps.replace(/\r?\n/g, '; ')}"`);
-    return (stdout || "").trim();
-  } catch {
-    return "";
+function listFsEntries({ targetPath, mode = "folder", showHidden = false, exts = DEFAULT_ICON_EXTS }) {
+  const home = os.homedir();
+  const roots = getFsRoots();
+  let dir = targetPath && String(targetPath).trim() ? path.resolve(String(targetPath).trim()) : home;
+
+  if (!fs.existsSync(dir)) {
+    const fallback = path.dirname(dir);
+    dir = fs.existsSync(fallback) ? fallback : home;
   }
+
+  const stat = fs.statSync(dir);
+  if (!stat.isDirectory()) {
+    dir = path.dirname(dir);
+  }
+
+  const dirents = fs.readdirSync(dir, { withFileTypes: true });
+  const dirs = [];
+  const files = [];
+  const checkPkg = dirents.length <= 250;
+
+  for (const d of dirents) {
+    const name = d.name;
+    if (!showHidden) {
+      if (name.startsWith(".")) continue;
+      if (process.platform === "win32" && WIN_SKIP_DIRS.has(name.toLowerCase())) continue;
+    }
+    const fullPath = path.join(dir, name);
+    let isDir = d.isDirectory();
+    let isFile = d.isFile();
+    if (d.isSymbolicLink()) {
+      try {
+        const s = fs.statSync(fullPath);
+        isDir = s.isDirectory();
+        isFile = s.isFile();
+      } catch {
+        continue;
+      }
+    }
+    if (isDir) {
+      let hasPackageJson = false;
+      if (checkPkg) {
+        try {
+          hasPackageJson = fs.existsSync(path.join(fullPath, "package.json"));
+        } catch {
+          // ignore permission errors on sub-check
+        }
+      }
+      dirs.push({ name, path: fullPath, type: "dir", hasPackageJson });
+    } else if (isFile && mode === "file") {
+      if (!exts || exts.has(path.extname(name).toLowerCase())) {
+        files.push({ name, path: fullPath, type: "file" });
+      }
+    }
+  }
+
+  dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  files.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+
+  const parsedParent = path.dirname(dir);
+  const parent = parsedParent && parsedParent !== dir ? parsedParent : null;
+
+  return {
+    ok: true,
+    path: dir,
+    parent,
+    home,
+    roots,
+    sep: path.sep,
+    entries: [...dirs, ...files],
+  };
 }
 
 function analyzeProjectFolder(folderPath) {
@@ -787,15 +839,22 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 7. Action: Pick project folder dialog: POST /api/actions/pick-folder
-    if (req.method === "POST" && pathname === "/api/actions/pick-folder") {
-      const selectedPath = await pickFolderNative();
-      if (!selectedPath) {
-        sendJson(res, 200, { ok: true, path: "", cancelled: true });
-        return;
+    // 7. Cross-platform filesystem browser: GET /api/fs/list?path=...&mode=folder|file&hidden=0|1
+if (req.method === "GET" && pathname === "/api/fs/list") {
+      const rawPath = urlObj.searchParams.get("path") || "";
+      const mode = urlObj.searchParams.get("mode") === "file" ? "file" : "folder";
+      const showHidden = urlObj.searchParams.get("hidden") === "1";
+      const rawExts = urlObj.searchParams.get("exts");
+      const exts = rawExts
+        ? new Set(rawExts.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean).map((e) => e.startsWith(".") ? e : `.${e}`))
+        : DEFAULT_ICON_EXTS;
+      try {
+        const listing = listFsEntries({ targetPath: rawPath, mode, showHidden, exts });
+        sendJson(res, 200, listing);
+      } catch (err) {
+        const code = err && err.code === "EACCES" || err && err.code === "EPERM" ? 403 : 400;
+        sendJson(res, code, { ok: false, error: err.message || "Failed to read directory" });
       }
-      const analysis = analyzeProjectFolder(selectedPath);
-      sendJson(res, 200, { ok: true, path: selectedPath, ...analysis });
       return;
     }
 
@@ -811,12 +870,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 10. Action: Pick icon file dialog: POST /api/actions/pick-icon
-    if (req.method === "POST" && pathname === "/api/actions/pick-icon") {
-      const selectedPath = await pickFileNative();
-      sendJson(res, 200, { ok: true, path: selectedPath, cancelled: !selectedPath });
-      return;
-    }
 
     // 11. Action: Save to native runapp storage (~/.runapp/apps): POST /api/actions/save-native-app
     if (req.method === "POST" && pathname === "/api/actions/save-native-app") {

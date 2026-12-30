@@ -1,15 +1,21 @@
 # runapp
 
-Launch web applications with background services, process tree monitoring, and automatic cleanup when managed app windows close.
+Turn small web projects and scripts into **desktop shortcuts and registered apps** — no Electron or Chromium bundled.
+
+`runapp` (`@gitcodepublic/runapp`) reuses a Chromium-based browser already installed on your system, starts your commands, opens a clean window with its own profile, and stops everything when you close it. Use it through the **SDK** (`launchApp`), **Dashboard** (`runapp dashboard`), or **CLI** (`runapp list | status | stop`).
+
+[![Watch the runapp walkthrough (1:15)](https://adityacodepublic.github.io/runapp/poster.jpg)](https://adityacodepublic.github.io/runapp/)
+
+Walkthrough & overview: [adityacodepublic.github.io/runapp](https://adityacodepublic.github.io/runapp/)
 
 ## Features
 
+- **Zero-Electron Window Management**: Reuses your installed Chromium browser (no per-project browser download) for standalone app windows or standard multi-tab windows, with an isolated persistent profile per app by default.
 - **Sequential Service Startup**: Boots background services in order, waiting for ports/URLs to become healthy before continuing.
-- **Chromium Window Management**: Opens URLs as standalone native app windows or browser tabs using your preferred or auto-detected browser.
-- **Automatic Lifecycle Cleanup**: Automatically stops all background services and child processes when all app windows close.
+- **Automatic Lifecycle Cleanup**: Monitors browser windows via CDP and automatically stops all background services and child process trees when all managed windows close.
 - **Single Instance & Shared Coordination**: Running instances share background services across multiple script launches with the same app name.
-- **Native OS Integration**: Generate native Desktop shortcuts and register applications into Windows Start Menu, macOS Spotlight (`~/Applications`), or Linux App Menus with custom icons.
-- **Visual Dashboard & CLI**: Includes a management GUI and CLI tools to monitor, inspect, and stop running instances.
+- **Native OS Integration (Node & Bun)**: Generate Desktop shortcuts and register apps in Windows Start Menu, macOS Spotlight (`~/Applications`), or Linux App Menus with custom icons — launching with no terminal window. Supports Windows, WSL, macOS, and Linux.
+- **Visual Dashboard & CLI**: Self-hosted management GUI (dark/light theme, live PID/port inspector, `~/.runapp/apps` library, cross-platform folder/icon picker, and `package.json` auto-detection) plus CLI tools to inspect and stop running instances.
 
 ## Installation
 
@@ -71,10 +77,10 @@ await launchApp({
 
 ```javascript
 browser: {
-  preferBrowser: "chrome",          // "chrome" | "edge" | "brave" | "helium" | "vivaldi" | "opera" | "arc"
+  preferBrowser: "chrome",          // "helium" | "chrome" | "edge" | "brave" | "vivaldi" | "opera" | "chromium" | "ungoogled chromium" | "arc"
   executable: "C:\\path\\chrome.exe", // optional path to pinned browser executable
   args: ["--incognito"],           // default CLI flags passed to browser
-  profileDir: "./.profile",         // shared user profile directory
+  profileDir: "./.profile",         // optional; defaults to an isolated persistent profile per app
   windows: [
     "http://localhost:3000",        // string shorthand -> { mode: "app", url: "..." }
     {
@@ -207,13 +213,14 @@ runapp stop <name|mutex>
 ## Browser Auto-Detection
 
 When `browser.executable` is omitted, `runapp` scans the system for installed Chromium browsers:
-- **Supported Browsers**: Helium, Google Chrome (Stable/Beta/Dev/Canary), Microsoft Edge (Stable/Beta/Dev), Brave (Stable/Beta/Nightly), Vivaldi, Opera, Opera GX, Arc, and Chromium.
-- **Platform Native**: Automatically locates standard installs across Windows, macOS, and Linux without requiring environment configuration.
+- **Supported Browsers**: Helium, Google Chrome (Stable/Beta/Dev/Canary), Microsoft Edge (Stable/Beta/Dev), Brave (Stable/Beta/Nightly), Vivaldi, Opera, Opera GX, Arc, Chromium, and Ungoogled Chromium.
+- **Platform Native**: Automatically locates standard installs across Windows, WSL, macOS, and Linux without requiring environment configuration.
 
 You can also use the browser detector programmatically:
 
 ```javascript
-import { detectBrowsers } from "runapp/lib/browser-detector.js";
+import { detectBrowsers } from "@gitcodepublic/runapp";
+// Or subpath import: import { detectBrowsers } from "@gitcodepublic/runapp/lib/browser-detector";
 
 const browsers = await detectBrowsers();
 // → [{ name: "Chrome", path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" }, ...]

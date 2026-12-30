@@ -11,6 +11,8 @@ build/
 coverage/
 .turbo/
 tests/
-docs/
+docs/project-context.md
+docs/flows/
+docs/retry/
 logs/
 *.lnk
