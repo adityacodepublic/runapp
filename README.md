@@ -1,5 +1,7 @@
 # runapp
 
+[![npm version](https://img.shields.io/npm/v/%40gitcodepublic%2Frunapp?logo=npm)](https://www.npmjs.com/package/@gitcodepublic/runapp)
+
 Turn small web projects and scripts into **desktop shortcuts and registered apps** — no Electron or Chromium bundled.
 
 `runapp` (`@gitcodepublic/runapp`) reuses a Chromium-based browser already installed on your system, starts your commands, opens a clean window with its own profile, and stops everything when you close it. Use it through the **SDK** (`launchApp`), **Dashboard** (`runapp dashboard`), or **CLI** (`runapp list | status | stop`).
