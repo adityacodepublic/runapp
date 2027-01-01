@@ -12,7 +12,6 @@
  */
 
 import { execSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +21,7 @@ import {
   MISSING_SCRIPT_MESSAGE,
   writeWindowsNotificationScript,
 } from "./notify.js";
+import { getReservedShortcutDir } from "./shortcut-path.js";
 import { getWindowsTempDir, isWSL, sanitize, toWindowsPath } from "./wsl.js";
 
 // ---------------------------------------------------------------------------
@@ -285,12 +285,6 @@ export function getOSDesktopDir(): string | null {
   return defaultDesktop;
 }
 
-function getReservedShortcutDir(identity: string, scriptPath: string): string {
-  const id = createHash("sha1").update(scriptPath).digest("hex").slice(0, 10);
-  const safeIdentity = identity.replace(/[^a-zA-Z0-9_-]/g, "-");
-  return path.join(os.homedir(), ".runapp", "shortcuts", `${safeIdentity}-${id}`);
-}
-
 function copyArtifact(sourcePath: string, targetPath: string): void {
   fs.rmSync(targetPath, { recursive: true, force: true });
 
@@ -533,13 +527,18 @@ function shellSingleQuote(s: string): string {
   return `'${s.replace(/'/g, `'"'"'`)}'`;
 }
 
-async function prepareWindowsToolPath(runtime: string, scriptDir: string): Promise<string> {
-  // Probe the executable, not just its PATH directory: version-manager shims
-  // can live elsewhere. Failure is optional for applications using only Bun.
-  const nodeDirectory = new Promise<string | undefined>((resolve) => {
-    const child = crossSpawn("node", [
-      "-p", "JSON.stringify(process.versions.bun ? null : process.execPath)",
-    ], { cwd: scriptDir, windowsHide: true, timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+function probeExecutableDirectory(
+  command: string,
+  args: string[],
+  cwd: string,
+): Promise<string | undefined> {
+  return new Promise<string | undefined>((resolve) => {
+    const child = crossSpawn(command, args, {
+      cwd,
+      windowsHide: true,
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let output = "";
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (data: string) => {
@@ -559,32 +558,42 @@ async function prepareWindowsToolPath(runtime: string, scriptDir: string): Promi
           if (fs.statSync(resolved).isFile()) return resolve(path.dirname(resolved));
         }
       } catch {
-        // Nonstandard or unavailable Node launchers must not block creation.
+        // Nonstandard or unavailable launchers must not block shortcut creation.
       }
       resolve(undefined);
     });
   });
-  const inheritedPath = Object.entries(process.env)
-    .find(([key]) => key.toUpperCase() === "PATH")?.[1] || "";
-  // Directory checks and the Node probe run concurrently, preserving PATH order.
-  const [nodeDir, directories] = await Promise.all([
-    nodeDirectory,
-    Promise.all([path.dirname(runtime), ...inheritedPath.split(path.delimiter)].map(async (entry) => {
-      if (!entry || !path.isAbsolute(entry)) return undefined;
-      try {
-        const resolved = await fs.promises.realpath(entry);
-        return (await fs.promises.stat(resolved)).isDirectory() ? resolved : undefined;
-      } catch {
-        return undefined;
-      }
-    })),
+}
+
+async function prepareWindowsToolPath(runtime: string, scriptDir: string): Promise<string> {
+  // Only prepend the resolved runtime, Node, and Bun directories instead of
+  // freezing the entire caller PATH (which captures ephemeral session paths
+  // and shadows future system/user PATH updates). Launch-time env("PATH")
+  // supplies everything else.
+  const runtimeDir = path.dirname(runtime);
+  const [nodeDir, bunDir] = await Promise.all([
+    probeExecutableDirectory(
+      "node",
+      ["-p", "JSON.stringify(process.versions.bun ? null : process.execPath)"],
+      scriptDir,
+    ),
+    probeExecutableDirectory(
+      "bun",
+      ["-e", "console.log(JSON.stringify(process.execPath))"],
+      scriptDir,
+    ),
   ]);
+
   const seen = new Set<string>();
-  return [directories[0], nodeDir, ...directories.slice(1)].filter((entry): entry is string => {
-    if (!entry || seen.has(entry.toLowerCase())) return false;
-    seen.add(entry.toLowerCase());
-    return true;
-  }).join(path.delimiter);
+  return [runtimeDir, nodeDir, bunDir]
+    .filter((entry): entry is string => {
+      if (!entry || !path.isAbsolute(entry)) return false;
+      const key = entry.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .join(path.delimiter);
 }
 
 function createWindowsShortcut(

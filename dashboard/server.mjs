@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import net from "node:net";
+import { createHash } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -29,27 +30,134 @@ if (!fs.existsSync(RUNAPP_APPS_DIR)) {
   fs.mkdirSync(RUNAPP_APPS_DIR, { recursive: true });
 }
 
-// Ensure .runapp has package.json with "type": "module" and node_modules/runapp junction
+function ensureJunction(targetDir, linkPath) {
+  try {
+    fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+
+    let lstat = null;
+    try {
+      lstat = fs.lstatSync(linkPath);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+
+    if (lstat) {
+      if (fs.existsSync(linkPath)) {
+        return;
+      }
+      if (lstat.isSymbolicLink()) {
+        fs.unlinkSync(linkPath);
+      } else {
+        throw new Error(`Path exists and is not a symlink: ${linkPath}`);
+      }
+    }
+
+    fs.symlinkSync(targetDir, linkPath, "junction");
+  } catch (err) {
+    console.warn(`[runapp-dashboard] Failed to ensure junction ${linkPath} -> ${targetDir}: ${err.message}`);
+  }
+}
+
+// Ensure .runapp has package.json with "type": "module" and node_modules/runapp junctions
+const repoDir = path.resolve(__dirname, "..");
+const nmDir = path.join(RUNAPP_DIR, "node_modules");
+ensureJunction(repoDir, path.join(nmDir, "runapp"));
+ensureJunction(repoDir, path.join(nmDir, "@gitcodepublic", "runapp"));
+
 try {
-  const repoDir = path.resolve(__dirname, "..");
-  const nmDir = path.join(RUNAPP_DIR, "node_modules");
-  const linkPath = path.join(nmDir, "runapp");
-  if (!fs.existsSync(nmDir)) fs.mkdirSync(nmDir, { recursive: true });
-  if (!fs.existsSync(linkPath)) {
-    fs.symlinkSync(repoDir, linkPath, "junction");
-  }
-  const scopeDir = path.join(nmDir, "@gitcodepublic");
-  const scopedLinkPath = path.join(scopeDir, "runapp");
-  if (!fs.existsSync(scopeDir)) fs.mkdirSync(scopeDir, { recursive: true });
-  if (!fs.existsSync(scopedLinkPath)) {
-    fs.symlinkSync(repoDir, scopedLinkPath, "junction");
-  }
   const pkgPath = path.join(RUNAPP_DIR, "package.json");
   if (!fs.existsSync(pkgPath)) {
     fs.writeFileSync(pkgPath, JSON.stringify({ name: "runapp-native-storage", type: "module" }, null, 2));
   }
-} catch {
-  // best effort
+} catch (err) {
+  console.warn(`[runapp-dashboard] Failed to ensure ${path.join(RUNAPP_DIR, "package.json")}: ${err.message}`);
+}
+
+function parseLaunchConfig(content) {
+  let config = null;
+  const match = content.match(/launchApp\s*\(\s*(\{[\s\S]*\})\s*\)/);
+  if (match) {
+    try {
+      config = JSON.parse(match[1]);
+    } catch {
+      try {
+        config = vm.runInNewContext(`(${match[1]})`, {});
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return config;
+}
+
+function getReservedShortcutDir(identity, scriptPath) {
+  const id = createHash("sha1").update(path.resolve(scriptPath)).digest("hex").slice(0, 10);
+  const safeIdentity = String(identity).replace(/[^a-zA-Z0-9_-]/g, "-");
+  return path.join(RUNAPP_DIR, "shortcuts", `${safeIdentity}-${id}`);
+}
+
+function sameFsPath(a, b) {
+  const resolvedA = path.resolve(a);
+  const resolvedB = path.resolve(b);
+  return process.platform === "win32"
+    ? resolvedA.toLowerCase() === resolvedB.toLowerCase()
+    : resolvedA === resolvedB;
+}
+
+function removeShortcutCopies(dirPath, appName) {
+  if (!dirPath || !appName || !fs.existsSync(dirPath)) return;
+  for (const ext of [".lnk", ".app", ".desktop"]) {
+    const sc = path.join(dirPath, `${appName}${ext}`);
+    if (fs.existsSync(sc)) {
+      fs.rmSync(sc, { recursive: true, force: true });
+    }
+  }
+}
+
+async function cleanupNativeAppArtifacts(
+  filePath,
+  parsed,
+  { unregister = true, removeShortcuts = true, removeShortcutDir = true } = {},
+) {
+  const fallbackId = path.basename(filePath).replace(/\.js$/i, "");
+  const appName = parsed?.name || fallbackId;
+  const identity = parsed?.config?.mutexName || appName;
+
+  if (unregister && fs.existsSync(filePath)) {
+    try {
+      await execFileAsync(process.execPath, [filePath, "--unregister-app"]);
+    } catch {
+      // best effort unregister
+    }
+  }
+
+  if (removeShortcuts) {
+    try {
+      removeShortcutCopies(getOSDesktopDir(), appName);
+    } catch {
+      // best effort desktop shortcut cleanup
+    }
+    try {
+      removeShortcutCopies(path.dirname(filePath), appName);
+    } catch {
+      // best effort visible shortcut cleanup (~/.runapp/apps/<name>.lnk)
+    }
+  }
+
+  if (removeShortcutDir) {
+    try {
+      const shortcutsRoot = path.join(RUNAPP_DIR, "shortcuts") + path.sep;
+      const shortcutDir = getReservedShortcutDir(identity, filePath);
+      const isInsideShortcuts = process.platform === "win32"
+        ? shortcutDir.toLowerCase().startsWith(shortcutsRoot.toLowerCase())
+        : shortcutDir.startsWith(shortcutsRoot);
+      if (isInsideShortcuts && fs.existsSync(shortcutDir)) {
+        fs.rmSync(shortcutDir, { recursive: true, force: true });
+      }
+    } catch {
+      // best effort reserved shortcut dir cleanup
+    }
+  }
 }
 
 function parseAppScript(filePath) {
@@ -59,20 +167,7 @@ function parseAppScript(filePath) {
     const stat = fs.statSync(filePath);
     const filename = path.basename(filePath);
     const id = filename.replace(/\.js$/i, "");
-
-    let config = null;
-    const match = content.match(/launchApp\s*\(\s*(\{[\s\S]*\})\s*\)/);
-    if (match) {
-      try {
-        config = JSON.parse(match[1]);
-      } catch {
-        try {
-          config = vm.runInNewContext(`(${match[1]})`, {});
-        } catch {
-          // ignore
-        }
-      }
-    }
+    const config = parseLaunchConfig(content);
 
     return {
       id,
@@ -660,30 +755,12 @@ const server = http.createServer(async (req, res) => {
       }
       try {
         const shouldUnregister = urlObj.searchParams.get("unregister") !== "false";
-        if (shouldUnregister) {
-          try {
-            await execFileAsync(process.execPath, [filePath, "--unregister-app"]);
-          } catch {
-            // best effort unregister
-          }
-        }
-
-        // Clean up desktop shortcut if present
-        try {
-          const parsed = parseAppScript(filePath);
-          const appName = parsed?.name || id.replace(/\.js$/i, "");
-          const desktopDir = getOSDesktopDir();
-          if (desktopDir && fs.existsSync(desktopDir)) {
-            for (const ext of [".lnk", ".app", ".desktop"]) {
-              const sc = path.join(desktopDir, `${appName}${ext}`);
-              if (fs.existsSync(sc)) {
-                fs.rmSync(sc, { recursive: true, force: true });
-              }
-            }
-          }
-        } catch {
-          // best effort desktop shortcut cleanup
-        }
+        const parsed = parseAppScript(filePath);
+        await cleanupNativeAppArtifacts(filePath, parsed, {
+          unregister: shouldUnregister,
+          removeShortcuts: true,
+          removeShortcutDir: true,
+        });
 
         fs.unlinkSync(filePath);
         sendJson(res, 200, { ok: true, message: `Application '${id}' deleted successfully` });
@@ -883,12 +960,36 @@ if (req.method === "GET" && pathname === "/api/fs/list") {
 
       const safeName = String(name).toLowerCase().replace(/[^a-z0-9_-]/g, "-") || "app";
       const targetFile = path.join(RUNAPP_APPS_DIR, `${safeName}.js`);
+      const nextConfig = parseLaunchConfig(content) || {};
+      const nextAppName = nextConfig.name || String(name);
+      const nextIdentity = nextConfig.mutexName || nextAppName;
+      const nextShortcutDir = getReservedShortcutDir(nextIdentity, targetFile);
 
-      // If updating an app and the name changed, clean up previous file
-      if (body.oldId && body.oldId !== safeName) {
-        const oldFile = path.join(RUNAPP_APPS_DIR, `${body.oldId.replace(/\.js$/i, "")}.js`);
-        if (fs.existsSync(oldFile)) {
-          try { fs.unlinkSync(oldFile); } catch { /* ignore */ }
+      // If updating an app and the file/name/identity changed, clean up old artifacts
+      const normalizedOldId = body.oldId ? String(body.oldId).replace(/\.js$/i, "") : null;
+      const previousFile = normalizedOldId
+        ? path.join(RUNAPP_APPS_DIR, `${normalizedOldId}.js`)
+        : targetFile;
+      if (fs.existsSync(previousFile)) {
+        const prevParsed = parseAppScript(previousFile);
+        const prevAppName = prevParsed?.name || path.basename(previousFile, ".js");
+        const prevIdentity = prevParsed?.config?.mutexName || prevAppName;
+        const prevShortcutDir = getReservedShortcutDir(prevIdentity, previousFile);
+        const fileChanged = !sameFsPath(previousFile, targetFile);
+        const nameChanged = process.platform === "win32"
+          ? prevAppName.toLowerCase() !== nextAppName.toLowerCase()
+          : prevAppName !== nextAppName;
+        const shortcutDirChanged = !sameFsPath(prevShortcutDir, nextShortcutDir);
+
+        if (fileChanged || nameChanged || shortcutDirChanged) {
+          await cleanupNativeAppArtifacts(previousFile, prevParsed, {
+            unregister: fileChanged || nameChanged,
+            removeShortcuts: fileChanged || nameChanged,
+            removeShortcutDir: shortcutDirChanged,
+          });
+        }
+        if (fileChanged) {
+          try { fs.unlinkSync(previousFile); } catch { /* ignore */ }
         }
       }
 

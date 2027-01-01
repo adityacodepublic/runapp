@@ -23,11 +23,11 @@ test('Windows shortcut survives removal of a version-manager junction and a mini
     const realRuntime = fs.realpathSync(process.execPath);
     const junction = path.join(scratch, 'temporary runtime junction');
     fs.symlinkSync(path.dirname(realRuntime), junction, 'junction');
-    const tools = path.join(scratch, 'tools');
-    fs.mkdirSync(tools);
+    const ephemeralTools = path.join(scratch, 'ephemeral session tools');
+    fs.mkdirSync(ephemeralTools);
     const toolJunction = path.join(scratch, 'temporary tool junction');
-    fs.symlinkSync(tools, toolJunction, 'junction');
-    process.env.PATH = [junction, toolJunction, originalPath].join(';');
+    fs.symlinkSync(ephemeralTools, toolJunction, 'junction');
+    process.env.PATH = [junction, toolJunction, ephemeralTools, originalPath].join(';');
     const scriptPath = path.join(project, 'script.mjs');
     const resultPath = path.join(project, 'result.json');
     fs.writeFileSync(scriptPath, `
@@ -64,7 +64,8 @@ test('Windows shortcut survives removal of a version-manager junction and a mini
     assert.equal(actual.runtime.toLowerCase(), realRuntime.toLowerCase());
     assert.equal(actual.cwd.toLowerCase(), project.toLowerCase());
     assert.equal(actual.childStatus, 0, actual.childError);
-    assert.ok(actual.path.toLowerCase().includes(tools.toLowerCase()));
+    assert.ok(actual.path.toLowerCase().includes(path.dirname(realRuntime).toLowerCase()), 'resolved runtime dir is prepended');
+    assert.ok(!actual.path.toLowerCase().includes(ephemeralTools.toLowerCase()), 'ephemeral caller PATH entries are not frozen');
     assert.ok(actual.path.endsWith(desktopPath), 'launch-time PATH is preserved');
     assert.ok(!actual.path.includes(junction));
     assert.ok(!actual.path.includes(toolJunction));
